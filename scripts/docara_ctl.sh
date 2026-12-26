@@ -1,7 +1,6 @@
 #!/bin/sh
-# DOCARA-Lite — Service Controller for Single-Router USB Mode
+# DOCARA-Lite - Service Controller for Single-Router USB Mode (BusyBox 1.17+ Safe)
 # Copyright (c) 2026 Dr. Ahmed Reda Abdella (https://github.com/DrAhmedReda/DOCARA-Lite)
-# Licensed under GNU GPLv3
 # Usage: sh docara_ctl.sh {start|stop|restart|status}
 
 PID_FILE="/var/apps/docara.pid"
@@ -11,7 +10,8 @@ CFG_OPT="/opt/docara/config.json"
 ERR_TMP="/tmp/docara_ctl.err"
 
 detect_usb_apps() {
-  USB_MNT=$(grep -E ' /mnt/usb.* vfat ' /proc/mounts 2>/dev/null | awk 'NR==1{print $2}')
+  USB_MNT=$(grep ' /mnt/usb' /proc/mounts 2>"$ERR_TMP" | grep ' vfat ' | sed -n '1p' | sed 's/^[^ ]* \([^ ]*\) .*/\1/')
+  rm -f "$ERR_TMP"
   if [ -n "$USB_MNT" ]; then
     echo "$USB_MNT/apps"
   else
@@ -34,8 +34,8 @@ resolve_cfg() {
 
 is_running() {
   if [ -f "$PID_FILE" ]; then
-    PID=$(cat "$PID_FILE" 2>/dev/null)
-    if [ -n "$PID" ] && kill -0 "$PID" > "$ERR_TMP" 2>&1; then
+    PID=$(cat "$PID_FILE" 2>"$ERR_TMP")
+    if [ -n "$PID" ] && kill -0 "$PID" >"$ERR_TMP" 2>&1; then
       rm -f "$ERR_TMP"
       return 0
     fi
@@ -77,11 +77,11 @@ stop_svc() {
   if [ -f "$APP_DIR/stop.sh" ]; then
     sh "$APP_DIR/stop.sh"
   elif [ -f "$PID_FILE" ]; then
-    PID=$(cat "$PID_FILE" 2>/dev/null)
+    PID=$(cat "$PID_FILE" 2>"$ERR_TMP")
     if [ -n "$PID" ]; then
-      kill "$PID" > "$ERR_TMP" 2>&1
+      kill "$PID" >"$ERR_TMP" 2>&1
       sleep 2
-      kill -9 "$PID" > "$ERR_TMP" 2>&1
+      kill -9 "$PID" >"$ERR_TMP" 2>&1
     fi
     rm -f "$PID_FILE" "$ERR_TMP"
     echo "DOCARA portal stopped."

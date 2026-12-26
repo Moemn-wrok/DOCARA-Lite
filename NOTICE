@@ -1,0 +1,20 @@
+DOCARA-Lite
+Copyright (c) 2026 Dr. Ahmed Reda Abdella
+Official Repository: https://github.com/DrAhmedReda/DOCARA-Lite
+
+This project is licensed under the GNU General Public License v3.0 (GPL-3.0).
+Any redistribution, fork, or derivative work MUST retain this copyright notice,
+attribute the original author (Dr. Ahmed Reda Abdella), and be distributed
+under the same GNU GPLv3 open-source license.
+
+------------------------------------------------------------------------
+Third-Party Open-Source Acknowledgements:
+------------------------------------------------------------------------
+1. zte-config-utility (zcu)
+   - Upstream: https://github.com/mkst/zte-config-utility
+   - License: MIT License (see tools/zte_tool/zcu/LICENSE_ZCU.txt)
+   - Used in tools/zte_tool/ for authentic ZTE config.bin framing and compression.
+
+2. zte-modem-tools-gui (External Reference)
+   - Upstream: https://github.com/langit7/zte-modem-tools-gui
+   - Referenced in documentation for Factory Mode Telnet access on ZTE F670L.

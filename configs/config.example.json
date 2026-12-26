@@ -1,0 +1,59 @@
+{
+  "router_ip": "10.0.0.1",
+  "listen_port": 8080,
+  "brand_subtitle": "HOME WI-FI",
+  "vpn_proxy_port": 8443,
+  "vpn_allow_http_host": true,
+  "vpn_sni_domains": [
+    "playstation.com",
+    "playstation.net",
+    "sonyentertainmentnetwork.com",
+    "playstation.org",
+    "sie.com",
+    "ea.com",
+    "origin.com",
+    "easports.com",
+    "pubgmobile.com",
+    "pubg.com",
+    "epicgames.com",
+    "fortnite.com",
+    "xboxlive.com",
+    "riotgames.com",
+    "roblox.com"
+  ],
+  "lan_iface": "br0",
+  "state_dir": "/mnt/usb1_1/apps",
+  "mikrotik_dir": "/mnt/usb1_1",
+  "auto_sync_mikrotik": true,
+  "event_log_save_enabled": true,
+  "event_log_save_min": 15,
+  "admin_user": "admin",
+  "admin_pass": "admin123",
+  "telegram_token": "",
+  "telegram_chat_id": 0,
+  "telegram_ping_enabled": true,
+  "pin_interval_sec": 60,
+  "keepalive_timeout_sec": 60,
+  "bypass_macs": [],
+  "device_names": {},
+  "users": [
+    {
+      "username": "user1",
+      "password": "change_me_123",
+      "quota_gb": 30,
+      "shared_users": 5,
+      "vpn_lock": false,
+      "down_mbps": 0,
+      "up_mbps": 0
+    },
+    {
+      "username": "ps_user",
+      "password": "change_me_456",
+      "quota_gb": 150,
+      "shared_users": 5,
+      "vpn_lock": true,
+      "down_mbps": 0,
+      "up_mbps": 0
+    }
+  ]
+}

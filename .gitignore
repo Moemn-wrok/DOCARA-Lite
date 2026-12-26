@@ -1,0 +1,34 @@
+# Personal configs, secrets & live state — NEVER commit these!
+config.json
+docara.env
+vf_creds.env
+routers_auth.json
+state_A.json
+state_B.json
+dhcp_leases.json
+events_log.json
+docara_a.txt
+docara_b.txt
+generated_configs/
+
+# Router binary backups & personal dumps
+*.bin
+*.xml
+*_summary.txt
+*.log
+*.tmp
+
+# Built binaries (publish via GitHub Releases instead)
+dist/
+docara_portal
+docara_portal_*
+docara_vault
+docara_vault_*
+*.exe
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/

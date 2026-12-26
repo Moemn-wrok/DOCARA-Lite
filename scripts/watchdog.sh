@@ -1,0 +1,244 @@
+#!/bin/sh
+# DOCARA-Lite — Dual-Router Auto-Boot Watchdog (Zero-Leak + Telegram-Ready)
+# Copyright (c) 2026 Dr. Ahmed Reda Abdella (https://github.com/DrAhmedReda/DOCARA-Lite)
+# Licensed under GNU GPLv3
+#
+# Place on Secondary Root Router (Vault) at: /userconfig/watchdog.sh
+# Configure credentials in: /userconfig/docara.env (see configs/docara.env.example)
+
+trap "" HUP
+
+# Safe defaults (overridden by /userconfig/docara.env and /userconfig/vf_creds.env)
+VF_IP="10.0.0.1"
+VF_PORT="8080"
+VF_USER="admin"
+VF_PASS=""
+VAULT_IP="10.0.0.2"
+VAULT_PORT="9090"
+OPTIONAL_BR0_MAC=""
+FSCK_BIN="/userconfig/fsck.fat"
+LOG="/tmp/watchdog_vf.log"
+OUTFILE="/tmp/vf_out.tmp"
+WDCURL="/tmp/wdcurl"
+MNT_OPTS="rw,nosuid,nodev,noexec,noatime,nodiratime,fmask=0111,dmask=0000,allow_utime=0022,codepage=936,iocharset=utf8,shortname=mixed,errors=remount-ro"
+
+[ -r /userconfig/docara.env ] && . /userconfig/docara.env
+[ -r /userconfig/vf_creds.env ] && . /userconfig/vf_creds.env
+
+if [ ! -x "$WDCURL" ] && [ -x /bin/curl ]; then
+  cp /bin/curl "$WDCURL" && chmod +x "$WDCURL"
+fi
+
+if [ ! -f /tmp/unlock.log ] && [ -x /userconfig/unlock.sh ]; then
+  sh /userconfig/unlock.sh >/tmp/unlock.log 2>&1
+fi
+
+log() {
+  LINES=$(awk 'END{print NR+0}' "$LOG" 2>/dev/null)
+  if [ "${LINES:-0}" -ge 200 ]; then
+    awk 'NR>100' "$LOG" > "${LOG}.tmp" && mv "${LOG}.tmp" "$LOG"
+  fi
+  echo "$(date): $1" >> "$LOG"
+}
+
+ensure_usb_and_vault() {
+  grep -q usb_storage /proc/modules 2>/dev/null || insmod /kmodule/usb-storage.ko >/dev/null 2>&1
+
+  USB_LINE=$(grep ' /mnt/usb.* vfat ' /proc/mounts | sed -n '1p')
+  USB_DEV=$(echo "$USB_LINE" | awk '{print $1}')
+  USB_MNT=$(echo "$USB_LINE" | awk '{print $2}')
+
+  NEED_HEAL=0
+  if [ -z "$USB_MNT" ]; then
+    for cand in /dev/sda1 /dev/sdb1 /dev/sdc1; do
+      if [ -b "$cand" ]; then
+        USB_DEV="$cand"
+        USB_MNT="/mnt/usb1_1_1"
+        NEED_HEAL=1
+        break
+      fi
+    done
+  else
+    if echo "$USB_LINE" | grep -qE '[,(]ro[,)]'; then
+      NEED_HEAL=1
+    elif ! (echo ok > "$USB_MNT/.wd_rw_probe" 2>/dev/null && rm -f "$USB_MNT/.wd_rw_probe" 2>/dev/null); then
+      NEED_HEAL=1
+    fi
+  fi
+
+  if [ "$NEED_HEAL" = "1" ] && [ -n "$USB_DEV" ] && [ -x "$FSCK_BIN" ]; then
+    log "USB dirty/RO ($USB_DEV) - running fsck.fat..."
+    fuser -km "$USB_MNT" >/dev/null 2>&1
+    sleep 1
+    umount "$USB_MNT" >/dev/null 2>&1
+    "$FSCK_BIN" -a -w "$USB_DEV" >/tmp/usb_heal.log 2>&1
+    mkdir -p "$USB_MNT"
+    mount -t vfat -o "$MNT_OPTS" "$USB_DEV" "$USB_MNT" >/dev/null 2>&1
+    log "USB heal finished (remount rc=$?)"
+  fi
+
+  if ! ps | grep docara_vault | grep -v grep >/dev/null 2>&1; then
+    if [ -n "$USB_MNT" ] && [ -f "$USB_MNT/apps/docara_vault" ]; then
+      cp "$USB_MNT/apps/docara_vault" /var/docara_vault
+      chmod +x /var/docara_vault
+      /var/docara_vault -http "$VAULT_PORT" -tftp 69 -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+      log "Started docara_vault from RAM (USB=$USB_MNT)"
+      sleep 2
+    fi
+  fi
+}
+
+echo "=== $(date) DOCARA-Lite Watchdog v7.2 (Public) started (PID $$) ===" > "$LOG"
+LAST_STATE=""
+WAIT_CNT=0
+
+while true; do
+  [ -r /userconfig/docara.env ] && . /userconfig/docara.env
+  [ -r /userconfig/vf_creds.env ] && . /userconfig/vf_creds.env
+  ensure_usb_and_vault
+
+  if [ -z "$VF_PASS" ]; then
+    if [ "$LAST_STATE" != "NOCREDS" ]; then
+      log "ERROR: VF_PASS is empty! Configure /userconfig/docara.env first."
+      LAST_STATE="NOCREDS"
+    fi
+    sleep 10
+    continue
+  fi
+
+  if "$WDCURL" --connect-timeout 2 -m 3 "http://${VF_IP}:${VF_PORT}/" >/dev/null 2>&1; then
+    if [ "$LAST_STATE" != "UP" ]; then
+      log "Portal is UP on ${VF_IP}:${VF_PORT}"
+      LAST_STATE="UP"
+    fi
+    WAIT_CNT=0
+    sleep 15
+    continue
+  fi
+
+  if ! ping -c 1 -W 1 "$VF_IP" >/dev/null 2>&1 && ! ping -c 1 -T 1 "$VF_IP" >/dev/null 2>&1; then
+    if [ "$LAST_STATE" != "DOWN" ]; then
+      log "Primary router $VF_IP unreachable"
+      LAST_STATE="DOWN"
+    fi
+    WAIT_CNT=0
+    sleep 2
+    continue
+  fi
+
+  if ! "$WDCURL" --connect-timeout 2 -m 3 "http://127.0.0.1:${VAULT_PORT}/health" >/dev/null 2>&1; then
+    if [ "$LAST_STATE" != "NOVAULT" ]; then
+      log "Waiting for local USB & docara_vault..."
+      LAST_STATE="NOVAULT"
+    fi
+    sleep 2
+    continue
+  fi
+
+  FORCE_BOOT=0
+  if [ "$WAIT_CNT" -ge 12 ]; then
+    FORCE_BOOT=1
+  fi
+
+  : > "$OUTFILE"
+  (
+    sleep 2
+    printf '%s\r\n' "$VF_USER"
+    sleep 1
+    printf '%s\r\n' "$VF_PASS"
+    sleep 2
+    printf "cat << 'WDEOF' > /tmp/wd_boot.sh\r\n"
+    printf 'N=/tmp/ab_null.tmp\r\n'
+    printf 'FORCE_BOOT=%s\r\n' "$FORCE_BOOT"
+    printf 'OPT_MAC="%s"\r\n' "$OPTIONAL_BR0_MAC"
+    printf 'if ! iptables -L FORWARD -nv 2>$N | grep "DROP.*br0.*!br0" >$N 2>&1; then\r\n'
+    printf '  iptables -I FORWARD 1 -i br0 ! -o br0 -j DROP >$N 2>&1\r\n'
+    printf 'fi\r\n'
+    printf '[ -f /tmp/wd_fs.pid ] && kill $(cat /tmp/wd_fs.pid) >$N 2>&1\r\n'
+    printf '(sleep 90; iptables -D FORWARD -i br0 ! -o br0 -j DROP >$N 2>&1) </dev/null >$N 2>&1 &\r\n'
+    printf 'echo $! > /tmp/wd_fs.pid\r\n'
+    printf 'if [ -n "$OPT_MAC" ]; then\r\n'
+    printf '  if ! ifconfig br0 | grep -i "$OPT_MAC" >$N 2>&1; then\r\n'
+    printf '    ip link set dev br0 address "$OPT_MAC" >$N 2>&1\r\n'
+    printf '    echo MAC_""FIXED\r\n'
+    printf '    exit 0\r\n'
+    printf '  fi\r\n'
+    printf 'fi\r\n'
+    printf 'if [ "$FORCE_BOOT" != "1" ]; then\r\n'
+    printf '  if ! route -n 2>$N | grep "^0.0.0.0" >$N 2>&1; then\r\n'
+    printf '    echo WAIT_""TG\r\n'
+    printf '    exit 0\r\n'
+    printf '  fi\r\n'
+    printf '  if ! curl -k -s --connect-timeout 2 -m 4 -o $N https://api.telegram.org >$N 2>&1 && ! curl -s --connect-timeout 2 -m 4 -o $N http://api.telegram.org >$N 2>&1; then\r\n'
+    printf '    echo WAIT_""TG\r\n'
+    printf '    exit 0\r\n'
+    printf '  fi\r\n'
+    printf 'fi\r\n'
+    printf 'mkdir -p /var/apps\r\n'
+    printf 'rm -f /var/apps/docara_portal /var/apps/config.json\r\n'
+    printf 'curl -fsS --connect-timeout 3 -m 25 -o /var/apps/docara_portal "http://%s:%s/file?name=docara_portal" && curl -fsS --connect-timeout 3 -m 10 -o /var/apps/config.json "http://%s:%s/file?name=config.json" && chmod +x /var/apps/docara_portal\r\n' "$VAULT_IP" "$VAULT_PORT" "$VAULT_IP" "$VAULT_PORT"
+    printf 'if [ -x /var/apps/docara_portal ] && [ -f /var/apps/config.json ]; then\r\n'
+    printf '  /var/apps/docara_portal -config /var/apps/config.json -vault http://%s:%s -daemon >/tmp/ab.log 2>&1\r\n' "$VAULT_IP" "$VAULT_PORT"
+    printf '  i=0\r\n'
+    printf '  while [ $i -lt 25 ]; do\r\n'
+    printf '    if iptables -L FORWARD -n 2>$N | grep DOCARA_FWD >$N 2>&1 && curl -s --connect-timeout 1 -m 2 -o $N http://%s:%s/ >$N 2>&1; then break; fi\r\n' "$VF_IP" "$VF_PORT"
+    printf '    sleep 1\r\n'
+    printf '    i=$((i+1))\r\n'
+    printf '  done\r\n'
+    printf '  [ -f /tmp/wd_fs.pid ] && kill $(cat /tmp/wd_fs.pid) >$N 2>&1 && rm -f /tmp/wd_fs.pid\r\n'
+    printf '  while iptables -D FORWARD -i br0 ! -o br0 -j DROP >$N 2>&1; do :; done\r\n'
+    printf '  echo TRIG_""OK\r\n'
+    printf 'else\r\n'
+    printf '  echo TRIG_""FAIL\r\n'
+    printf 'fi\r\n'
+    printf 'WDEOF\r\n'
+    sleep 1
+    printf 'sh /tmp/wd_boot.sh </dev/null; exit\r\n'
+    k=0
+    while [ $k -lt 50 ]; do
+      sleep 1
+      printf '\r\n' 2>/dev/null || break
+      k=$((k+1))
+    done
+  ) | "$WDCURL" --connect-timeout 3 -m 60 "telnet://${VF_IP}:23" >"$OUTFILE" 2>&1
+  RC=$?
+
+  CLEAN=$(awk '{gsub(/[^ -~]/, ""); print}' "$OUTFILE" 2>/dev/null)
+  if echo "$CLEAN" | grep -q "MAC_FIXED"; then
+    if [ "$LAST_STATE" != "MACFIX" ]; then
+      log "Locked FORWARD & fixed br0 MAC on $VF_IP - refreshing ARP..."
+      LAST_STATE="MACFIX"
+    fi
+    ip neigh del "$VF_IP" dev br0 >/dev/null 2>&1
+    arp -d "$VF_IP" >/dev/null 2>&1
+    sleep 1
+    continue
+  elif echo "$CLEAN" | grep -q "WAIT_TG"; then
+    WAIT_CNT=$((WAIT_CNT + 1))
+    if [ "$LAST_STATE" != "WAIT_TG" ]; then
+      log "FORWARD LOCKED - waiting for WAN & Telegram before booting portal..."
+      LAST_STATE="WAIT_TG"
+    fi
+    sleep 2
+    continue
+  elif echo "$CLEAN" | grep -q "TRIG_OK"; then
+    if [ "$FORCE_BOOT" = "1" ]; then
+      log "Booted DOCARA-Lite on $VF_IP (offline Vault-only fallback)"
+    else
+      log "Booted DOCARA-Lite on $VF_IP (Zero-Leak + Telegram-Ready)"
+    fi
+    WAIT_CNT=0
+    LAST_STATE="TRIGGERED"
+    sleep 10
+    continue
+  else
+    if [ "$LAST_STATE" != "FAIL_$RC" ]; then
+      log "Telnet boot attempt failed on $VF_IP (rc=$RC)"
+      LAST_STATE="FAIL_$RC"
+    fi
+    ip neigh del "$VF_IP" dev br0 >/dev/null 2>&1
+    arp -d "$VF_IP" >/dev/null 2>&1
+  fi
+
+  sleep 2
+done

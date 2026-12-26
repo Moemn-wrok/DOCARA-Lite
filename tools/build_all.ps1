@@ -1,4 +1,4 @@
-# DOCARA-Lite — Multi-Architecture Cross-Compiler (Windows PowerShell)
+# DOCARA-Lite - Multi-Architecture Cross-Compiler (Windows PowerShell)
 # Copyright (c) 2026 Dr. Ahmed Reda Abdella (https://github.com/DrAhmedReda/DOCARA-Lite)
 # Requires: Go 1.22+ (Zero external Go dependencies)
 

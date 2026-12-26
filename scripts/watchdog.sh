@@ -1,5 +1,5 @@
 #!/bin/sh
-# DOCARA-Lite — Dual-Router Auto-Boot Watchdog (Zero-Leak + Telegram-Ready)
+# DOCARA-Lite - Dual-Router Auto-Boot Watchdog (Zero-Leak + Telegram-Ready)
 # Copyright (c) 2026 Dr. Ahmed Reda Abdella (https://github.com/DrAhmedReda/DOCARA-Lite)
 # Licensed under GNU GPLv3
 #
@@ -81,6 +81,7 @@ ensure_usb_and_vault() {
     if [ -n "$USB_MNT" ] && [ -f "$USB_MNT/apps/docara_vault" ]; then
       cp "$USB_MNT/apps/docara_vault" /var/docara_vault
       chmod +x /var/docara_vault
+      [ -w /proc/sys/vm/overcommit_memory ] && echo 1 > /proc/sys/vm/overcommit_memory 2>/dev/null
       /var/docara_vault -http "$VAULT_PORT" -tftp 69 -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
       log "Started docara_vault from RAM (USB=$USB_MNT)"
       sleep 2

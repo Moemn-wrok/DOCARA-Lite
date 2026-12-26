@@ -26,26 +26,76 @@ echo "========================================================"
 echo "   DOCARA-Lite Router Compatibility Probe (v7.2-public) "
 echo "========================================================"
 
-# 1. Architecture & Recommended Go Build Target
-ARCH=$(uname -m 2>"$NULL")
+# 1. Architecture & Kernel (with /proc fallbacks for minimal BusyBox like F670L)
+ARCH=""
+KVER=""
+if [ -n "$(find_bin uname)" ]; then
+  ARCH=$(uname -m 2>"$NULL")
+  KVER=$(uname -rs 2>"$NULL")
+fi
+if [ -z "$KVER" ] && [ -r /proc/version ]; then
+  KVER=$(sed -n '1p' /proc/version 2>"$NULL" | sed 's/^\([^ ]* [^ ]* [^ ]*\).*/\1/')
+fi
+if [ -z "$ARCH" ] && [ -r /proc/cpuinfo ]; then
+  if grep -qiE 'aarch64|armv8' /proc/cpuinfo 2>"$NULL"; then
+    ARCH="aarch64"
+  elif grep -qi 'armv7' /proc/cpuinfo 2>"$NULL"; then
+    ARCH="armv7l"
+  elif grep -qiE 'armv6|armv5|arm' /proc/cpuinfo 2>"$NULL"; then
+    ARCH="armv5l"
+  elif grep -qi 'mips' /proc/cpuinfo 2>"$NULL"; then
+    ARCH="mips"
+  fi
+fi
 [ -z "$ARCH" ] && ARCH="unknown"
-KVER=$(uname -rs 2>"$NULL")
-GO_HINT="Check uname -m manually"
+[ -z "$KVER" ] && KVER="unknown"
+
+GO_HINT="Check /proc/cpuinfo manually"
+BIN_REC="Check /proc/cpuinfo"
 case "$ARCH" in
-  armv5*|armv6*|arm) GO_HINT="GOOS=linux GOARCH=arm GOARM=5 CGO_ENABLED=0" ;;
-  armv7*)            GO_HINT="GOOS=linux GOARCH=arm GOARM=5 CGO_ENABLED=0 (or GOARM=7)" ;;
-  aarch64|arm64)     GO_HINT="GOOS=linux GOARCH=arm64 CGO_ENABLED=0" ;;
-  mips)              GO_HINT="GOOS=linux GOARCH=mips GOMIPS=softfloat CGO_ENABLED=0 (check LE/BE)" ;;
-  mipsel|mipsle)     GO_HINT="GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0" ;;
+  armv5*|armv6*|arm)
+    GO_HINT="GOOS=linux GOARCH=arm GOARM=5 CGO_ENABLED=0"
+    BIN_REC="docara_portal_armv5 / docara_vault_armv5"
+    ;;
+  armv7*)
+    GO_HINT="GOOS=linux GOARCH=arm GOARM=5 CGO_ENABLED=0 (compatible with all ARMv7)"
+    BIN_REC="docara_portal_armv5 / docara_vault_armv5 (or _armv7)"
+    ;;
+  aarch64|arm64)
+    GO_HINT="GOOS=linux GOARCH=arm64 CGO_ENABLED=0"
+    BIN_REC="docara_portal_arm64 / docara_vault_arm64"
+    ;;
+  mips)
+    GO_HINT="GOOS=linux GOARCH=mips GOMIPS=softfloat CGO_ENABLED=0 (check LE/BE)"
+    BIN_REC="docara_portal_mips (or _mipsle)"
+    ;;
+  mipsel|mipsle)
+    GO_HINT="GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0"
+    BIN_REC="docara_portal_mipsle / docara_vault_mipsle"
+    ;;
 esac
-echo "[1] Kernel / Arch : ${KVER:-unknown} | $ARCH"
+echo "[1] Kernel / Arch : $KVER | $ARCH"
+echo "    Download File : $BIN_REC"
 echo "    Go Build Hint : $GO_HINT"
 
-# 2. User Privilege (root vs restricted uid)
-UID_STR=$(id 2>"$NULL")
-[ -z "$UID_STR" ] && UID_STR="unknown"
+# 2. User Privilege (with /proc/self/status fallback when 'id' is missing)
+UID_STR=""
 IS_ROOT=0
-echo "$UID_STR" | grep "uid=0(" >"$NULL" 2>&1 && IS_ROOT=1
+if [ -n "$(find_bin id)" ]; then
+  UID_STR=$(id 2>"$NULL")
+fi
+if [ -n "$UID_STR" ]; then
+  echo "$UID_STR" | grep "uid=0(" >"$NULL" 2>&1 && IS_ROOT=1
+elif [ -r /proc/self/status ]; then
+  _uid=$(grep '^Uid:' /proc/self/status 2>"$NULL" | sed 's/^Uid:[ 	]*//;s/[ 	].*//')
+  if [ "$_uid" = "0" ]; then
+    UID_STR="uid=0(root) [detected via /proc/self/status]"
+    IS_ROOT=1
+  elif [ -n "$_uid" ]; then
+    UID_STR="uid=${_uid} [detected via /proc/self/status]"
+  fi
+fi
+[ -z "$UID_STR" ] && UID_STR="unknown"
 echo "[2] Privilege     : $UID_STR"
 if [ "$IS_ROOT" = "1" ]; then
   echo "    -> FULL ROOT: Supports BOTH docara_portal AND docara_vault (DHCP/ARP/OTA)!"
@@ -66,6 +116,12 @@ fi
 MEM_TOT=$(( ${MEM_TOT_KB:-0} / 1024 ))
 MEM_FREE=$(( ${MEM_AV_KB:-0} / 1024 ))
 echo "[3] CPU / RAM     : ${CORES} core(s) | Total: ${MEM_TOT} MB | Free/Avail: ${MEM_FREE} MB"
+if [ "${MEM_TOT:-0}" -lt 128 ] && [ -r /proc/sys/vm/overcommit_memory ]; then
+  _oc=$(cat /proc/sys/vm/overcommit_memory 2>"$NULL")
+  if [ "$_oc" = "0" ]; then
+    echo "    -> Low-RAM Tip: overcommit_memory=0 (run 'echo 1 > /proc/sys/vm/overcommit_memory' if Go segfaults)"
+  fi
+fi
 
 # 4. Storage / USB Mounts
 echo "[4] USB / Writable Storage:"

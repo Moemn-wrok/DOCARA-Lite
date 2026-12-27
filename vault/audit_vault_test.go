@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -356,5 +357,74 @@ func TestF05_HasOpenFDLinkOnMount(t *testing.T) {
 		}
 	} else {
 		_ = selfHasOpenFDOnMount(tmpMnt) // must return false cleanly when /proc/self/fd is absent
+	}
+}
+
+func TestF26_DHCPBoundsAndValidation(t *testing.T) {
+	v := &Vault{}
+	d := &DHCPServer{
+		vault:       v,
+		cfg:         defaultDHCPConfig("br0"),
+		leases:      make(map[string]*DHCPLease),
+		declinedIPs: make(map[string]time.Time),
+		saveCh:      make(chan struct{}, 1),
+	}
+
+	// 1. Out-of-subnet pool rejected
+	for _, body := range []string{
+		`{"enabled":false,"iface":"br0","gateway":"10.0.0.1","subnet_mask":"255.255.255.0","pool_start":"192.168.1.50","pool_end":"192.168.1.100"}`,
+		`{"enabled":false,"iface":"br0","gateway":"10.0.0.1","subnet_mask":"255.255.255.0","pool_start":"10.0.0.0","pool_end":"10.0.0.20"}`,
+		`{"enabled":false,"iface":"br0","gateway":"10.0.0.1","subnet_mask":"255.255.255.0","pool_start":"10.0.0.200","pool_end":"10.0.0.255"}`,
+		`{"enabled":false,"iface":"br0","gateway":"10.0.0.1","subnet_mask":"255.255.255.0","pool_start":"10.0.0.200","pool_end":"10.0.0.50"}`,
+		`{"enabled":false,"iface":"br0","gateway":"10.0.0.1","subnet_mask":"255.0.255.0","pool_start":"10.0.0.50","pool_end":"10.0.0.100"}`,
+		`{"enabled":false,"iface":"br0;rm","gateway":"10.0.0.1","subnet_mask":"255.255.255.0","pool_start":"10.0.0.50","pool_end":"10.0.0.100"}`,
+		`{"enabled":false,"iface":"../eth0","gateway":"10.0.0.1","subnet_mask":"255.255.255.0","pool_start":"10.0.0.50","pool_end":"10.0.0.100"}`,
+		`{"enabled":false,"iface":"interfacenametoolong","gateway":"10.0.0.1","subnet_mask":"255.255.255.0","pool_start":"10.0.0.50","pool_end":"10.0.0.100"}`,
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/dhcp/config", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		d.handleConfig(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("POST /dhcp/config %s: got %d (%s), want 400", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. DNS > 4 is capped cleanly in normalizeDHCPConfig and handleConfig
+	validBody := `{"enabled":false,"iface":"br0","gateway":"10.0.0.1","subnet_mask":"255.255.255.0","pool_start":"10.0.0.50","pool_end":"10.0.0.220","dns":["1.1.1.1","8.8.8.8","9.9.9.9","8.8.4.4","1.0.0.1","4.2.2.2"]}`
+	req := httptest.NewRequest(http.MethodPost, "/dhcp/config", strings.NewReader(validBody))
+	rec := httptest.NewRecorder()
+	d.handleConfig(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid POST /dhcp/config: got %d (%s), want 200", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		OK     bool       `json:"ok"`
+		Config DHCPConfig `json:"config"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || !resp.OK {
+		t.Fatalf("decode valid config resp: %v (%s)", err, rec.Body.String())
+	}
+	if len(resp.Config.DNS) != 4 {
+		t.Fatalf("expected DNS capped to 4, got %d (%v)", len(resp.Config.DNS), resp.Config.DNS)
+	}
+
+	// 3. Invalid iface in normalizeDHCPConfig falls back safely
+	badCfg := DHCPConfig{Iface: "eth0;id", DNS: []string{"1.1.1.1", "8.8.8.8", "9.9.9.9", "8.8.4.4", "1.0.0.1"}}
+	normalizeDHCPConfig(&badCfg, "br0")
+	if badCfg.Iface != "br0" || len(badCfg.DNS) != 4 {
+		t.Fatalf("normalizeDHCPConfig fallback failed: %+v", badCfg)
+	}
+
+	// 4. buildDHCPReply caps option 6 to <= 4 DNS IPs (16 bytes) even with unnormalized input
+	pkt := make([]byte, 244)
+	copy(pkt[236:240], dhcpMagicCookie)
+	unnorm := defaultDHCPConfig("br0")
+	for i := 0; i < 80; i++ {
+		unnorm.DNS = append(unnorm.DNS, "1.1.1.1")
+	}
+	reply := buildDHCPReply(pkt, dhcpOffer, net.ParseIP("10.0.0.60").To4(), unnorm, true)
+	opts := parseDHCPOptions(reply[240:])
+	if len(opts[6]) != 16 {
+		t.Fatalf("expected DHCP option 6 capped at 16 bytes, got %d", len(opts[6]))
 	}
 }

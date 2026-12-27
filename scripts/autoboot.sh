@@ -7,7 +7,8 @@ trap '' HUP
 RAM_DIR="/var/apps"
 TMP_OUT="/tmp/ab_null.tmp"
 
-# Optional: set a custom MAC on br0 ONLY if your ISP/gateway requires it (leave empty by default)
+# Optional: Override br0 MAC ONLY if your ISP/gateway requires it or to fix dual-router MAC flapping
+# (e.g., flip the locally-administered bit: 74:XX:XX:XX:XX:XX -> 76:XX:XX:XX:XX:XX). Leave empty by default.
 OPTIONAL_BR0_MAC=""
 
 if [ "$0" != "$RAM_DIR/autoboot_ram.sh" ]; then

@@ -216,10 +216,12 @@ type Portal struct {
 	events       []EventEntry
 	nextEventID  int64
 	eventsDirty  bool
-	vfAPBands    map[string]string
-	vfSSIDNames  []string
-	weSSIDNames  []string
-	wifiClients  map[string]WiFiClientSnap // key: "vf|MAC" or "we|MAC"
+	vfAPBands       map[string]string
+	vfSSIDNames     []string
+	weSSIDNames     []string
+	ssidCache       map[string]PendingSSIDEntry
+	ssidCacheLoaded bool
+	wifiClients     map[string]WiFiClientSnap // key: "vf|MAC" or "we|MAC"
 	wifiByMAC    map[string]WiFiClientSnap // key: MAC
 	activeTelnet map[string]bool           // key: "ip:port"
 }

@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -609,10 +610,197 @@ func pickBetterWiFiClient(prev, cand WiFiClientSnap, exists bool) bool {
 	return cand.RSSI > prev.RSSI
 }
 
+type PendingSSIDEntry struct {
+	ESSID       string `json:"essid"`
+	LiveAtApply string `json:"live_at_apply,omitempty"`
+	UpdatedAt   int64  `json:"updated_at"`
+}
+
+func pendingSSIDKey(target string, row int) string {
+	return fmt.Sprintf("%s:%d", strings.ToLower(strings.TrimSpace(target)), row)
+}
+
+func reconcileESSID(dbVal, iwVal string, entry PendingSSIDEntry, hasEntry bool) (essid, liveESSID string, pendingReboot, clearCache bool) {
+	d := strings.TrimSpace(dbVal)
+	live := strings.TrimSpace(iwVal)
+	if d != "" && !isStarsOnly(d) {
+		return d, live, (live != "" && d != live), hasEntry
+	}
+	if hasEntry {
+		want := strings.TrimSpace(entry.ESSID)
+		if want != "" && !isStarsOnly(want) {
+			if live != "" && live == want {
+				return live, live, false, true
+			}
+			if entry.LiveAtApply != "" && live != "" && live != entry.LiveAtApply {
+				return live, live, false, true
+			}
+			return want, live, (live != "" && want != live), false
+		}
+		return live, live, false, true
+	}
+	return live, live, false, false
+}
+
+func (p *Portal) vaultSSIDCachePost(payload map[string]interface{}) {
+	if p.vaultURL == "" {
+		return
+	}
+	cli := p.probeClient
+	if cli == nil {
+		cli = p.vaultClient
+	}
+	if cli == nil {
+		return
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, p.vaultURL+"/router/ssid_cache", bytes.NewReader(b))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	p.setVaultAuth(req)
+	resp, err := cli.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
+func (p *Portal) ensureVFSSIDCacheLoaded() {
+	if p.vaultURL == "" {
+		return
+	}
+	p.mu.Lock()
+	loaded := p.ssidCacheLoaded
+	p.mu.Unlock()
+	if loaded {
+		return
+	}
+	cli := p.probeClient
+	if cli == nil {
+		cli = p.vaultClient
+	}
+	if cli == nil {
+		return
+	}
+	req, err := http.NewRequest(http.MethodGet, p.vaultURL+"/router/ssid_cache", nil)
+	if err != nil {
+		return
+	}
+	p.setVaultAuth(req)
+	respHTTP, err := cli.Do(req)
+	if err != nil {
+		return
+	}
+	defer func() { _ = respHTTP.Body.Close() }()
+	if respHTTP.StatusCode != http.StatusOK {
+		return
+	}
+	var resp struct {
+		OK    bool                        `json:"ok"`
+		Cache map[string]PendingSSIDEntry `json:"cache"`
+	}
+	if err := json.NewDecoder(io.LimitReader(respHTTP.Body, 256<<10)).Decode(&resp); err != nil || !resp.OK {
+		return
+	}
+	p.mu.Lock()
+	if p.ssidCache == nil {
+		p.ssidCache = make(map[string]PendingSSIDEntry)
+	}
+	for k, v := range resp.Cache {
+		if _, exists := p.ssidCache[k]; !exists {
+			p.ssidCache[k] = v
+		}
+	}
+	p.ssidCacheLoaded = true
+	p.mu.Unlock()
+}
+
+func (p *Portal) snapshotSSIDCache() map[string]PendingSSIDEntry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.ssidCache) == 0 {
+		return nil
+	}
+	cp := make(map[string]PendingSSIDEntry, len(p.ssidCache))
+	for k, v := range p.ssidCache {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (p *Portal) recordVFPendingSSID(row int, essid, liveAtApply string) {
+	e := strings.TrimSpace(essid)
+	live := strings.TrimSpace(liveAtApply)
+	if e == "" || isStarsOnly(e) {
+		return
+	}
+	if live != "" && live == e {
+		p.clearVFPendingSSID(row)
+		return
+	}
+	key := pendingSSIDKey("vf", row)
+	p.mu.Lock()
+	if p.ssidCache == nil {
+		p.ssidCache = make(map[string]PendingSSIDEntry)
+	}
+	p.ssidCache[key] = PendingSSIDEntry{
+		ESSID:       e,
+		LiveAtApply: live,
+		UpdatedAt:   time.Now().Unix(),
+	}
+	p.mu.Unlock()
+	p.vaultSSIDCachePost(map[string]interface{}{
+		"action":        "set",
+		"target":        "vf",
+		"row":           row,
+		"essid":         e,
+		"live_at_apply": live,
+	})
+}
+
+func (p *Portal) clearVFPendingSSID(row int) {
+	key := pendingSSIDKey("vf", row)
+	p.mu.Lock()
+	delete(p.ssidCache, key)
+	p.mu.Unlock()
+	p.vaultSSIDCachePost(map[string]interface{}{
+		"action": "delete",
+		"target": "vf",
+		"row":    row,
+	})
+}
+
+func captureLocalVFLiveESSIDByRow() map[int]string {
+	res := make(map[int]string)
+	iwOut, _ := runCmd("iwconfig")
+	iwMap := parseLocalIWESSIDs(iwOut)
+	cfgOut, err := runCmd("sendcmd", "1", "DB", "p", "WLANCfg")
+	if err != nil {
+		return res
+	}
+	for _, r := range parseLocalXMLRows(cfgOut) {
+		ifn := r.Fields["IfName"]
+		if ifn != "" {
+			if live, ok := iwMap[ifn]; ok {
+				res[r.No] = live
+			}
+		}
+	}
+	return res
+}
+
 func (p *Portal) readLocalVFWiFiClients() ([]WiFiClientSnap, []string, bool) {
 	if p.dryRun {
 		return nil, nil, false
 	}
+	p.ensureVFSSIDCacheLoaded()
+	ssidCache := p.snapshotSSIDCache()
+	var clearRows []int
+
 	iwOut, _ := runCmd("iwconfig")
 	iwESSIDs := parseLocalIWESSIDs(iwOut)
 
@@ -632,16 +820,21 @@ func (p *Portal) readLocalVFWiFiClients() ([]WiFiClientSnap, []string, bool) {
 				band = "5GHz"
 			}
 			bm[vn] = band
-			if r.Fields["Enable"] == "1" {
-				name := resolveESSID(r.Fields["ESSID"], iwESSIDs[ifn])
-				if name != "" {
-					ssidLabels = append(ssidLabels, fmt.Sprintf("%s: %s", band, name))
-				}
+			entry, hasEntry := ssidCache[pendingSSIDKey("vf", r.No)]
+			name, _, _, clearCache := reconcileESSID(r.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+			if clearCache {
+				clearRows = append(clearRows, r.No)
+			}
+			if r.Fields["Enable"] == "1" && name != "" {
+				ssidLabels = append(ssidLabels, fmt.Sprintf("%s: %s", band, name))
 			}
 		}
 		p.mu.Lock()
 		p.vfAPBands = bm
 		p.mu.Unlock()
+	}
+	for _, row := range clearRows {
+		p.clearVFPendingSSID(row)
 	}
 
 	out, err := runCmd("sendcmd", "1", "DB", "p", "WLANAD")
@@ -1252,6 +1445,10 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		}
 	}
 
+	p.ensureVFSSIDCacheLoaded()
+	ssidCache := p.snapshotSSIDCache()
+	var clearRows []int
+
 	iwOut, _ := runCmd("iwconfig")
 	iwESSIDs := parseLocalIWESSIDs(iwOut)
 	pskCache := p.fetchPSKCacheFromVault()
@@ -1270,8 +1467,11 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		if !isPrimary && !en {
 			continue
 		}
-		essid := resolveESSID(r.Fields["ESSID"], iwESSIDs[ifn])
-		liveESSID, pendingReboot := computeSSIDMismatch(r.Fields["ESSID"], iwESSIDs[ifn], essid)
+		entry, hasEntry := ssidCache[pendingSSIDKey("vf", r.No)]
+		essid, liveESSID, pendingReboot, clearCache := reconcileESSID(r.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+		if clearCache {
+			clearRows = append(clearRows, r.No)
+		}
 		pk := pskMap[vn]
 		pw := pk.pass
 		masked := false
@@ -1311,6 +1511,9 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 			"password":       pw,
 			"pass_masked":    masked,
 		})
+	}
+	for _, row := range clearRows {
+		p.clearVFPendingSSID(row)
 	}
 	res["ssids"] = ssids
 

@@ -133,6 +133,7 @@ func main() {
 	// Dual-Router Backend Controller API (v7.0)
 	mux.HandleFunc("/router/auth", v.ctrl.handleAuth)
 	mux.HandleFunc("/router/psk_cache", v.ctrl.handlePSKCache)
+	mux.HandleFunc("/router/ssid_cache", v.ctrl.handleSSIDCache)
 	mux.HandleFunc("/router/status", v.ctrl.handleStatus)
 	mux.HandleFunc("/router/apply", v.ctrl.handleApply)
 	mux.HandleFunc("/router/db", v.ctrl.handleDBTable)

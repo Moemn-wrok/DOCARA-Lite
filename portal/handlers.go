@@ -2867,6 +2867,17 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 					return
 				}
 			}
+			hasESSIDUpdate := false
+			for _, u := range meta.Updates {
+				if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isStarsOnly(u.Val) {
+					hasESSIDUpdate = true
+					break
+				}
+			}
+			var liveBefore map[int]string
+			if hasESSIDUpdate {
+				liveBefore = captureLocalVFLiveESSIDByRow()
+			}
 			var parts []string
 			var lastErr error
 			for _, u := range meta.Updates {
@@ -2889,9 +2900,11 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				}
 				touchesWLAN := false
 				for _, u := range meta.Updates {
+					if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isStarsOnly(u.Val) {
+						p.recordVFPendingSSID(u.Row, u.Val, liveBefore[u.Row])
+					}
 					if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") {
 						touchesWLAN = true
-						break
 					}
 				}
 				if touchesWLAN {

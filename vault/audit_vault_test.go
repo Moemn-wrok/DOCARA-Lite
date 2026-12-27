@@ -4,8 +4,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestBugB_VaultResolveESSIDAndMismatch(t *testing.T) {
@@ -226,5 +230,131 @@ func TestBugB_HandleSSIDCacheAndJSONCompat(t *testing.T) {
 	}
 	if _, ok := rc.getAuth().SSIDCache["we:0"]; ok {
 		t.Fatalf("expected we:0 deleted after POST delete")
+	}
+}
+
+func TestF05_USBIOGate_WaitThenHealAndTimeout(t *testing.T) {
+	v := &Vault{}
+
+	// 1. Normal wait-then-heal succeeds once active reader closes
+	if !v.beginUSBIO() {
+		t.Fatalf("expected initial beginUSBIO to succeed")
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- v.acquireHealGate(2 * time.Second)
+	}()
+	time.Sleep(60 * time.Millisecond)
+	select {
+	case err := <-done:
+		t.Fatalf("acquireHealGate returned prematurely while IO active: %v", err)
+	default:
+	}
+	// New reader while healing is active should fail cleanly after short wait
+	if v.ioGate.beginUSBIO(60 * time.Millisecond) {
+		t.Fatalf("expected beginUSBIO to reject while heal gate is waiting/active")
+	}
+	v.endUSBIO()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("acquireHealGate failed after reader closed: %v", err)
+		}
+	case <-time.After(1 * time.Second):
+		t.Fatalf("acquireHealGate did not wake after reader closed")
+	}
+	v.releaseHealGate()
+
+	// 2. Stalled reader hits timeout cleanly and resets healing=false
+	if !v.beginUSBIO() {
+		t.Fatalf("expected beginUSBIO after releaseHealGate to succeed")
+	}
+	start := time.Now()
+	err := v.acquireHealGate(120 * time.Millisecond)
+	elapsed := time.Since(start)
+	if err == nil || !strings.Contains(err.Error(), "usb busy") {
+		t.Fatalf("expected usb busy timeout error, got %v", err)
+	}
+	if elapsed > 1*time.Second {
+		t.Fatalf("acquireHealGate timeout took too long: %v", elapsed)
+	}
+	// healing must be reset to false so new transfers are not permanently blocked
+	if !v.ioGate.beginUSBIO(50 * time.Millisecond) {
+		t.Fatalf("expected beginUSBIO to succeed after timed-out heal reset healing=false")
+	}
+	v.endUSBIO()
+	v.endUSBIO()
+
+	// 3. Concurrent readers + healers complete without deadlock
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				if v.ioGate.beginUSBIO(20 * time.Millisecond) {
+					time.Sleep(1 * time.Millisecond)
+					v.endUSBIO()
+				}
+			}
+		}()
+	}
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 5; j++ {
+				if err := v.acquireHealGate(40 * time.Millisecond); err == nil {
+					time.Sleep(2 * time.Millisecond)
+					v.releaseHealGate()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func TestF05_HasOpenFDLinkOnMount(t *testing.T) {
+	fakeFDDir := t.TempDir()
+	for _, n := range []string{"0", "1", "2"} {
+		if err := os.WriteFile(filepath.Join(fakeFDDir, n), nil, 0600); err != nil {
+			t.Fatalf("write fake fd %s: %v", n, err)
+		}
+	}
+	links := map[string]string{
+		filepath.Join(fakeFDDir, "0"): "/var/docara_vault",
+		filepath.Join(fakeFDDir, "1"): filepath.Join("/mnt/usb1_1_10", "apps", "other"),
+		filepath.Join(fakeFDDir, "2"): filepath.Join("/mnt/usb1_1_1", "apps", "state_A.json") + " (deleted)",
+	}
+	rl := func(p string) (string, error) {
+		return links[p], nil
+	}
+	if !hasOpenFDLinkOnMount(fakeFDDir, "/mnt/usb1_1_1", rl) {
+		t.Fatalf("expected open deleted file on /mnt/usb1_1_1 to be detected")
+	}
+	// Sibling prefix /mnt/usb1_1_10 must not falsely match /mnt/usb1_1_1
+	delete(links, filepath.Join(fakeFDDir, "2"))
+	if hasOpenFDLinkOnMount(fakeFDDir, "/mnt/usb1_1_1", rl) {
+		t.Fatalf("sibling mount /mnt/usb1_1_10 must not match /mnt/usb1_1_1")
+	}
+	// Exact mount directory match
+	links[filepath.Join(fakeFDDir, "2")] = "/mnt/usb1_1_1"
+	if !hasOpenFDLinkOnMount(fakeFDDir, "/mnt/usb1_1_1", rl) {
+		t.Fatalf("expected exact mount match to return true")
+	}
+
+	// Real /proc/self/fd check when running on Linux
+	tmpMnt := t.TempDir()
+	f, err := os.Create(filepath.Join(tmpMnt, "active.bin"))
+	if err != nil {
+		t.Fatalf("create temp file: %v", err)
+	}
+	defer f.Close()
+	if _, serr := os.Stat("/proc/self/fd"); serr == nil {
+		if !selfHasOpenFDOnMount(tmpMnt) {
+			t.Fatalf("expected selfHasOpenFDOnMount to detect open temp file on Linux")
+		}
+	} else {
+		_ = selfHasOpenFDOnMount(tmpMnt) // must return false cleanly when /proc/self/fd is absent
 	}
 }

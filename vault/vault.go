@@ -34,10 +34,133 @@ const (
 	vaultVersion      = "v7.3.1-public"
 	defaultMountPoint = "/mnt/usb1_1_1"
 	defaultMountOpts  = "rw,nosuid,nodev,noexec,noatime,nodiratime,fmask=0111,dmask=0000,allow_utime=0022,codepage=936,iocharset=utf8,shortname=mixed,errors=remount-ro"
-	maxUploadBytes    = 32 << 20 // 32 MB
-	maxTFTPConcurrent = 4
-	maxTFTPPerMinIP   = 12
+	maxUploadBytes     = 32 << 20 // 32 MB
+	maxTFTPConcurrent  = 4
+	maxTFTPPerMinIP    = 12
+	usbHealGateTimeout = 10 * time.Second
+	usbIOBeginTimeout  = 2 * time.Second
 )
+
+type usbIOGate struct {
+	mu       sync.Mutex
+	cond     *sync.Cond
+	activeIO int
+	healing  bool
+}
+
+func (g *usbIOGate) initLocked() {
+	if g.cond == nil {
+		g.cond = sync.NewCond(&g.mu)
+	}
+}
+
+func (g *usbIOGate) beginUSBIO(wait time.Duration) bool {
+	if wait <= 0 {
+		wait = usbIOBeginTimeout
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.initLocked()
+	if g.healing {
+		deadline := time.Now().Add(wait)
+		timer := time.AfterFunc(wait, func() {
+			g.mu.Lock()
+			g.initLocked()
+			g.cond.Broadcast()
+			g.mu.Unlock()
+		})
+		defer timer.Stop()
+		for g.healing && time.Now().Before(deadline) {
+			g.cond.Wait()
+		}
+		if g.healing {
+			return false
+		}
+	}
+	g.activeIO++
+	return true
+}
+
+func (g *usbIOGate) endUSBIO() {
+	g.mu.Lock()
+	g.initLocked()
+	if g.activeIO > 0 {
+		g.activeIO--
+	}
+	if g.activeIO == 0 {
+		g.cond.Broadcast()
+	}
+	g.mu.Unlock()
+}
+
+func (g *usbIOGate) acquireHealGate(timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = usbHealGateTimeout
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.initLocked()
+	deadline := time.Now().Add(timeout)
+	timer := time.AfterFunc(timeout, func() {
+		g.mu.Lock()
+		g.initLocked()
+		g.cond.Broadcast()
+		g.mu.Unlock()
+	})
+	defer timer.Stop()
+
+	for g.healing && time.Now().Before(deadline) {
+		g.cond.Wait()
+	}
+	if g.healing {
+		return errors.New("usb busy: heal already in progress")
+	}
+	g.healing = true
+	for g.activeIO > 0 && time.Now().Before(deadline) {
+		g.cond.Wait()
+	}
+	if g.activeIO > 0 {
+		g.healing = false
+		g.cond.Broadcast()
+		return errors.New("usb busy: active transfer in progress")
+	}
+	return nil
+}
+
+func (g *usbIOGate) releaseHealGate() {
+	g.mu.Lock()
+	g.initLocked()
+	g.healing = false
+	g.cond.Broadcast()
+	g.mu.Unlock()
+}
+
+func hasOpenFDLinkOnMount(fdDir, mnt string, readlink func(string) (string, error)) bool {
+	cleanMnt := filepath.Clean(strings.TrimSpace(mnt))
+	if cleanMnt == "" || cleanMnt == "." || cleanMnt == string(filepath.Separator) {
+		return false
+	}
+	prefix := cleanMnt + string(filepath.Separator)
+	entries, err := os.ReadDir(fdDir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		target, rerr := readlink(filepath.Join(fdDir, e.Name()))
+		if rerr != nil {
+			continue
+		}
+		target = strings.TrimSuffix(target, " (deleted)")
+		if target == cleanMnt || strings.HasPrefix(target, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func selfHasOpenFDOnMount(mnt string) bool {
+	return hasOpenFDLinkOnMount("/proc/self/fd", mnt, os.Readlink)
+}
 
 type USBStatus struct {
 	Version  string `json:"version,omitempty"`
@@ -53,6 +176,7 @@ type USBStatus struct {
 
 type Vault struct {
 	mu        sync.RWMutex
+	ioGate    usbIOGate
 	httpPort  int
 	tftpPort  int
 	authToken string
@@ -62,6 +186,22 @@ type Vault struct {
 	lastHeal  time.Time
 	dhcp      *DHCPServer
 	ctrl      *RouterController
+}
+
+func (v *Vault) beginUSBIO() bool {
+	return v.ioGate.beginUSBIO(usbIOBeginTimeout)
+}
+
+func (v *Vault) endUSBIO() {
+	v.ioGate.endUSBIO()
+}
+
+func (v *Vault) acquireHealGate(timeout time.Duration) error {
+	return v.ioGate.acquireHealGate(timeout)
+}
+
+func (v *Vault) releaseHealGate() {
+	v.ioGate.releaseHealGate()
 }
 
 func main() {
@@ -175,16 +315,22 @@ func main() {
 }
 
 func (v *Vault) ensureUSBHealthyOnBoot() USBStatus {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-
+	v.mu.RLock()
 	st := detectUSB()
+	v.mu.RUnlock()
 	if st.OK && !st.ReadOnly && st.Mnt != "" {
 		return st
 	}
 	log.Printf("Boot USB check: mounted=%q ro=%v err=%q -> running auto-heal before opening HTTP...",
 		st.Mnt, st.ReadOnly, st.Error)
+	if err := v.acquireHealGate(usbHealGateTimeout); err != nil {
+		log.Printf("Boot USB auto-heal skipped: %v", err)
+		return st
+	}
+	defer v.releaseHealGate()
+	v.mu.Lock()
 	healed, err := v.healUSBLocked(true)
+	v.mu.Unlock()
 	if err != nil {
 		log.Printf("Boot USB auto-heal warning: %v", err)
 		return healed
@@ -354,6 +500,12 @@ func (v *Vault) healUSBLocked(force bool) (USBStatus, error) {
 	}
 	log.Printf("Healing USB %s (mounts=%v)...", st.Dev, allMnts)
 	for _, m := range allMnts {
+		if selfHasOpenFDOnMount(m) {
+			log.Printf("Skipping fuser -km on %s: docara_vault still has an open fd on mount", m)
+			return detectUSB(), fmt.Errorf("usb busy: docara_vault has open file descriptor on %s", m)
+		}
+	}
+	for _, m := range allMnts {
 		_ = exec.Command("fuser", "-km", m).Run()
 	}
 	time.Sleep(400 * time.Millisecond)
@@ -438,14 +590,19 @@ func (v *Vault) writeSubFileWithHeal(subFolder, name string, data []byte) error 
 	}
 
 	v.mu.Lock()
-	defer v.mu.Unlock()
-
 	err = v.writeAtomicSubLocked(subFolder, clean, data)
+	v.mu.Unlock()
 	if err == nil {
 		return nil
 	}
 
 	log.Printf("Write failed for %s/%s (%v) - attempting USB auto-heal", subFolder, clean, err)
+	if gateErr := v.acquireHealGate(usbHealGateTimeout); gateErr != nil {
+		return fmt.Errorf("write failed (%v); heal skipped (%v)", err, gateErr)
+	}
+	defer v.releaseHealGate()
+	v.mu.Lock()
+	defer v.mu.Unlock()
 	if _, healErr := v.healUSBLocked(false); healErr != nil {
 		return fmt.Errorf("write failed (%v); heal failed (%v)", err, healErr)
 	}
@@ -468,15 +625,33 @@ func (v *Vault) writeStreamFileWithHeal(subFolder, name string, src io.Reader, m
 		}
 	}
 
-	v.mu.Lock()
+	v.mu.RLock()
 	st := detectUSB()
+	v.mu.RUnlock()
 	if st.Mnt == "" || st.ReadOnly {
-		if healed, healErr := v.healUSBLocked(false); healErr == nil {
-			st = healed
-		} else {
-			v.mu.Unlock()
+		if gateErr := v.acquireHealGate(usbHealGateTimeout); gateErr != nil {
+			return 0, fmt.Errorf("usb busy (%v)", gateErr)
+		}
+		v.mu.Lock()
+		healed, healErr := v.healUSBLocked(false)
+		v.mu.Unlock()
+		v.releaseHealGate()
+		if healErr != nil {
 			return 0, fmt.Errorf("usb not writable (%v)", healErr)
 		}
+		st = healed
+	}
+
+	if !v.beginUSBIO() {
+		return 0, errors.New("usb busy: repair in progress")
+	}
+	defer v.endUSBIO()
+
+	v.mu.Lock()
+	st = detectUSB()
+	if st.Mnt == "" || st.ReadOnly {
+		v.mu.Unlock()
+		return 0, errors.New("usb not mounted or read-only")
 	}
 	dir := filepath.Join(st.Mnt, v.subDir)
 	if subFolder != "" {
@@ -576,6 +751,13 @@ func (v *Vault) handleHeal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if err := v.acquireHealGate(usbHealGateTimeout); err != nil {
+		st := detectUSB()
+		st.Error = err.Error()
+		writeJSON(w, http.StatusConflict, st)
+		return
+	}
+	defer v.releaseHealGate()
 	v.mu.Lock()
 	st, err := v.healUSBLocked(true)
 	v.mu.Unlock()
@@ -626,6 +808,12 @@ func (v *Vault) handleFile(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
+		if !v.beginUSBIO() {
+			http.Error(w, "usb busy: repair in progress", http.StatusServiceUnavailable)
+			return
+		}
+		defer v.endUSBIO()
+
 		v.mu.RLock()
 		st := detectUSB()
 		if st.Mnt == "" {
@@ -754,37 +942,51 @@ func (v *Vault) handleState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		v.mu.Lock()
-		st := detectUSB()
-		targetFile := "state_A.json"
-		targetSlot := "A"
-		if st.Mnt != "" {
-			dir := filepath.Join(st.Mnt, v.subDir)
-			readVer := func(fn string) (int64, bool) {
-				b, err := os.ReadFile(filepath.Join(dir, fn))
-				if err != nil || len(b) == 0 || !json.Valid(b) {
-					return -1, false
+		pickStateTarget := func() (string, string) {
+			st := detectUSB()
+			targetFile := "state_A.json"
+			targetSlot := "A"
+			if st.Mnt != "" {
+				dir := filepath.Join(st.Mnt, v.subDir)
+				readVer := func(fn string) (int64, bool) {
+					b, err := os.ReadFile(filepath.Join(dir, fn))
+					if err != nil || len(b) == 0 || !json.Valid(b) {
+						return -1, false
+					}
+					return extractStateVersion(b)
 				}
-				return extractStateVersion(b)
+				verA, okA := readVer("state_A.json")
+				verB, okB := readVer("state_B.json")
+				if okA && (!okB || verA >= verB) {
+					targetFile = "state_B.json"
+					targetSlot = "B"
+				}
 			}
-			verA, okA := readVer("state_A.json")
-			verB, okB := readVer("state_B.json")
-			if okA && (!okB || verA >= verB) {
-				targetFile = "state_B.json"
-				targetSlot = "B"
-			}
+			return targetFile, targetSlot
 		}
+
+		v.mu.Lock()
+		targetFile, targetSlot := pickStateTarget()
 		err := v.writeAtomicSubLocked("", targetFile, data)
+		v.mu.Unlock()
 		if err != nil {
 			log.Printf("Write failed for /%s (%v) - attempting USB auto-heal", targetFile, err)
+			if gateErr := v.acquireHealGate(usbHealGateTimeout); gateErr != nil {
+				http.Error(w, fmt.Sprintf("write failed (%v); heal skipped (%v)", err, gateErr), http.StatusConflict)
+				return
+			}
+			v.mu.Lock()
 			if _, healErr := v.healUSBLocked(false); healErr != nil {
 				v.mu.Unlock()
+				v.releaseHealGate()
 				http.Error(w, fmt.Sprintf("write failed (%v); heal failed (%v)", err, healErr), http.StatusInternalServerError)
 				return
 			}
+			targetFile, targetSlot = pickStateTarget()
 			err = v.writeAtomicSubLocked("", targetFile, data)
+			v.mu.Unlock()
+			v.releaseHealGate()
 		}
-		v.mu.Unlock()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -1181,6 +1383,12 @@ func (v *Vault) handleTFTPRead(clientAddr *net.UDPAddr, reqName string) {
 		sendTFTPError(conn, clientAddr, 2, "access denied")
 		return
 	}
+
+	if !v.beginUSBIO() {
+		sendTFTPError(conn, clientAddr, 0, "usb busy")
+		return
+	}
+	defer v.endUSBIO()
 
 	v.mu.RLock()
 	st := detectUSB()

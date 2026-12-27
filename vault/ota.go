@@ -314,19 +314,29 @@ func copyFileStream(dstPath, srcPath string, perm os.FileMode) error {
 	return os.Rename(tmp, dstPath)
 }
 
-func (v *Vault) getUSBAppsDirLocked(healIfNeeded bool) (string, USBStatus, error) {
+func (v *Vault) getUSBAppsDir(healIfNeeded bool) (string, USBStatus, error) {
+	v.mu.RLock()
 	st := detectUSB()
-	if st.Mnt == "" || st.ReadOnly {
-		if !healIfNeeded {
-			return "", st, errors.New("الفلاشة غير متصلة أو للقراءة فقط")
-		}
-		healed, err := v.healUSBLocked(false)
-		if err != nil || healed.Mnt == "" || healed.ReadOnly {
-			return "", healed, fmt.Errorf("الفلاشة غير جاهزة للكتابة: %v", err)
-		}
-		st = healed
+	subDir := v.subDir
+	v.mu.RUnlock()
+	if st.Mnt != "" && !st.ReadOnly {
+		return filepath.Join(st.Mnt, subDir), st, nil
 	}
-	return filepath.Join(st.Mnt, v.subDir), st, nil
+	if !healIfNeeded {
+		return "", st, errors.New("الفلاشة غير متصلة أو للقراءة فقط")
+	}
+	if gateErr := v.acquireHealGate(usbHealGateTimeout); gateErr != nil {
+		return "", st, fmt.Errorf("الفلاشة مشغولة حالياً: %v", gateErr)
+	}
+	defer v.releaseHealGate()
+	v.mu.Lock()
+	healed, err := v.healUSBLocked(false)
+	subDir = v.subDir
+	v.mu.Unlock()
+	if err != nil || healed.Mnt == "" || healed.ReadOnly {
+		return "", healed, fmt.Errorf("الفلاشة غير جاهزة للكتابة: %v", err)
+	}
+	return filepath.Join(healed.Mnt, subDir), healed, nil
 }
 
 func (v *Vault) handleOTAStatus(w http.ResponseWriter, r *http.Request) {
@@ -363,7 +373,8 @@ func (v *Vault) handleOTAStatus(w http.ResponseWriter, r *http.Request) {
 		"watchdog": {Exists: false, Name: "watchdog.sh.prev"},
 	}
 
-	if appsDir != "" {
+	if appsDir != "" && v.beginUSBIO() {
+		defer v.endUSBIO()
 		cur["portal"] = readMeta(filepath.Join(appsDir, "docara_portal"))
 		cur["vault"] = readMeta(filepath.Join(appsDir, "docara_vault"))
 
@@ -415,13 +426,27 @@ func (v *Vault) handleOTAUpload(w http.ResponseWriter, r *http.Request) {
 		maxLimit = otaMaxWatchdogBytes
 	}
 
-	v.mu.Lock()
-	appsDir, _, err := v.getUSBAppsDirLocked(true)
-	v.mu.Unlock()
+	_, _, err := v.getUSBAppsDir(true)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
 	}
+
+	if !v.beginUSBIO() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "الفلاشة مشغولة حالياً بعملية إصلاح"})
+		return
+	}
+	defer v.endUSBIO()
+
+	v.mu.RLock()
+	stNow := detectUSB()
+	subDir := v.subDir
+	v.mu.RUnlock()
+	if stNow.Mnt == "" || stNow.ReadOnly {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "الفلاشة غير متصلة أو للقراءة فقط"})
+		return
+	}
+	appsDir := filepath.Join(stNow.Mnt, subDir)
 
 	stageDir := filepath.Join(appsDir, otaStageSubDir)
 	if err := os.MkdirAll(stageDir, 0777); err != nil {
@@ -516,9 +541,7 @@ func (v *Vault) handleOTAClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	v.mu.Lock()
-	appsDir, _, err := v.getUSBAppsDirLocked(false)
-	v.mu.Unlock()
+	appsDir, _, err := v.getUSBAppsDir(false)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
@@ -780,13 +803,16 @@ func (v *Vault) handleOTAApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	v.mu.Lock()
-	appsDir, _, err := v.getUSBAppsDirLocked(true)
-	v.mu.Unlock()
+	appsDir, _, err := v.getUSBAppsDir(true)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
 	}
+	if !v.beginUSBIO() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "الفلاشة مشغولة حالياً بعملية إصلاح"})
+		return
+	}
+	defer v.endUSBIO()
 	stageDir := filepath.Join(appsDir, otaStageSubDir)
 
 	want := map[string]bool{}
@@ -892,13 +918,16 @@ func (v *Vault) handleOTARollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	v.mu.Lock()
-	appsDir, _, err := v.getUSBAppsDirLocked(true)
-	v.mu.Unlock()
+	appsDir, _, err := v.getUSBAppsDir(true)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
 	}
+	if !v.beginUSBIO() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "الفلاشة مشغولة حالياً بعملية إصلاح"})
+		return
+	}
+	defer v.endUSBIO()
 	stageDir := filepath.Join(appsDir, otaStageSubDir)
 	bakDir := filepath.Join(appsDir, otaBackupSubDir)
 	_ = os.MkdirAll(stageDir, 0777)

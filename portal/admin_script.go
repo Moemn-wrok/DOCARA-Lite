@@ -414,6 +414,7 @@ function editUser(name){
 }
 async function submitUserModal(){
   var payload = {
+    mode: modalIsEdit ? 'edit' : 'create',
     username: document.getElementById('um_name').value.trim(),
     password: document.getElementById('um_pass').value,
     quota_gb: parseFloat(document.getElementById('um_gb').value) || 0,

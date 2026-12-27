@@ -750,12 +750,21 @@ func main() {
 		activeTelnet:   make(map[string]bool),
 	}
 
+	seenStartupUsers := make(map[string]string, len(cfg.Users))
 	for i := range cfg.Users {
 		if cfg.Users[i].SharedUsers <= 0 {
 			cfg.Users[i].SharedUsers = 1
 		}
-		p.usersCfg[cfg.Users[i].Username] = cfg.Users[i]
-		p.getUserMarkLocked(cfg.Users[i].Username)
+		uname := strings.TrimSpace(cfg.Users[i].Username)
+		cfg.Users[i].Username = uname
+		low := strings.ToLower(uname)
+		if prev, dup := seenStartupUsers[low]; dup {
+			log.Printf("WARNING: config.json contains duplicate username (case-insensitive): %q collides with %q", uname, prev)
+		} else {
+			seenStartupUsers[low] = uname
+		}
+		p.usersCfg[uname] = cfg.Users[i]
+		p.getUserMarkLocked(uname)
 	}
 	p.cfg.Users = cfg.Users
 
@@ -1265,18 +1274,22 @@ func (p *Portal) importMikrotikLocked(mp *mtParsed, upMap, dnMap map[string]uint
 	seen := make(map[string]bool)
 	addedNew := 0
 	for _, e := range mp.Entries {
-		if !seen[e.Username] {
-			order = append(order, e.Username)
-			seen[e.Username] = true
+		uname := strings.TrimSpace(e.Username)
+		if existingKey, found := p.findUserKeyCILocked(uname); found {
+			uname = existingKey
+		}
+		if !seen[uname] {
+			order = append(order, uname)
+			seen[uname] = true
 		}
 		quota := e.Used + e.Rem
-		if ust, ok := p.state.Users[e.Username]; ok {
+		if ust, ok := p.state.Users[uname]; ok {
 			ust.UsedBytes = e.Used
 			ust.UsedDnBytes = e.Used
 			ust.UsedUpBytes = 0
 			ust.QuotaBytes = quota
 		} else {
-			p.state.Users[e.Username] = &UserState{
+			p.state.Users[uname] = &UserState{
 				UsedBytes:   e.Used,
 				UsedDnBytes: e.Used,
 				UsedUpBytes: 0,
@@ -1284,21 +1297,21 @@ func (p *Portal) importMikrotikLocked(mp *mtParsed, upMap, dnMap map[string]uint
 			}
 		}
 		quotaGB := math.Round((float64(quota)/float64(gbBytes))*1000) / 1000
-		if ucfg, ok := p.usersCfg[e.Username]; ok {
+		if ucfg, ok := p.usersCfg[uname]; ok {
 			ucfg.QuotaGB = quotaGB
-			p.usersCfg[e.Username] = ucfg
+			p.usersCfg[uname] = ucfg
 		} else {
-			p.usersCfg[e.Username] = UserConfig{
-				Username:    e.Username,
-				Password:    e.Username + "123",
+			p.usersCfg[uname] = UserConfig{
+				Username:    uname,
+				Password:    uname + "123",
 				QuotaGB:     quotaGB,
 				SharedUsers: 5,
-				VPNLock:     strings.HasSuffix(e.Username, "2"),
+				VPNLock:     strings.HasSuffix(uname, "2"),
 			}
-			p.getUserMarkLocked(e.Username)
+			p.getUserMarkLocked(uname)
 			addedNew++
 		}
-		p.syncUserBudgetLocked(e.Username)
+		p.syncUserBudgetLocked(uname)
 	}
 	for _, oldName := range p.state.UserOrder {
 		if !seen[oldName] {

@@ -140,8 +140,29 @@ func isLocalPortalHost(host, routerIP string) bool {
 
 func newAdminToken() string {
 	b := make([]byte, 24)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		log.Printf("crypto/rand.Read failed generating admin token: %v", err)
+		return ""
+	}
 	return hex.EncodeToString(b)
+}
+
+func (p *Portal) findUserKeyCILocked(target string) (string, bool) {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return "", false
+	}
+	for k := range p.usersCfg {
+		if strings.EqualFold(strings.TrimSpace(k), t) {
+			return k, true
+		}
+	}
+	for k := range p.state.Users {
+		if strings.EqualFold(strings.TrimSpace(k), t) {
+			return k, true
+		}
+	}
+	return "", false
 }
 
 func maskTelegramToken(tok string) string {
@@ -320,6 +341,12 @@ func (p *Portal) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 	var tok string
 	if ok {
 		tok = newAdminToken()
+		if tok == "" {
+			p.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			renderAdminLogin(w, "تعذر إنشاء رمز جلسة آمن، حاول مرة أخرى")
+			return
+		}
 		p.adminTokens[tok] = now.Add(24 * time.Hour)
 		p.logEventLocked("vf", "portal", "ok", fmt.Sprintf("دخول لوحة الأدمن (%s)", u), "IP: "+ip)
 	} else {
@@ -784,6 +811,7 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Mode              string   `json:"mode"` // "create" | "edit" (defaults to "create" when omitted)
 		Username          string   `json:"username"`
 		Password          string   `json:"password"`
 		QuotaGB           float64  `json:"quota_gb"`
@@ -801,6 +829,14 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "create"
+	}
+	if mode != "create" && mode != "edit" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "وضع حفظ المستخدم غير صالح (create | edit)"})
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
@@ -834,6 +870,35 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
 	oldCfg, existed := p.usersCfg[req.Username]
+	if mode == "create" {
+		if existingKey, dup := p.findUserKeyCILocked(req.Username); dup {
+			p.mu.Unlock()
+			writeJSON(w, http.StatusConflict, map[string]interface{}{
+				"ok":    false,
+				"error": fmt.Sprintf("اسم المستخدم \"%s\" موجود بالفعل (يطابق \"%s\") — اختر اسماً آخر أو استخدم زر تعديل", req.Username, existingKey),
+			})
+			return
+		}
+	} else {
+		if !existed {
+			p.mu.Unlock()
+			writeJSON(w, http.StatusNotFound, map[string]interface{}{
+				"ok":    false,
+				"error": "الحساب المطلوب تعديله غير موجود",
+			})
+			return
+		}
+		for k := range p.usersCfg {
+			if k != req.Username && strings.EqualFold(strings.TrimSpace(k), req.Username) {
+				p.mu.Unlock()
+				writeJSON(w, http.StatusConflict, map[string]interface{}{
+					"ok":    false,
+					"error": fmt.Sprintf("يوجد حساب آخر بنفس الاسم \"%s\" (اختلاف حالة الأحرف)", k),
+				})
+				return
+			}
+		}
+	}
 	pass := req.Password
 	if pass == "" && existed {
 		pass = oldCfg.Password
@@ -875,6 +940,7 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 		ust.UsedBytes = uint64(math.Round(*req.UsedMB * float64(mbBytes)))
 		ust.UsedDnBytes = ust.UsedBytes
 		ust.UsedUpBytes = 0
+		delete(p.userBaseUsed, req.Username)
 	}
 
 	// Update calendar expiry state cleanly
@@ -1239,9 +1305,21 @@ func (p *Portal) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
 		Username string `json:"username"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "اسم المستخدم مطلوب"})
+		return
+	}
 
 	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
+	_, inCfg := p.usersCfg[req.Username]
+	_, inSt := p.state.Users[req.Username]
+	if !inCfg && !inSt {
+		p.mu.Unlock()
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "المستخدم غير موجود"})
+		return
+	}
 	var ips []string
 	for ip, s := range p.sessions {
 		if s.Username == req.Username {

@@ -25,6 +25,10 @@ var lastLoadedDBRows = null;
 var lastOTAStatus = null;
 var otaPollTimer = null;
 var lastDHCPServerIP = '';
+var overviewReqSeq = 0;
+var overviewInFlight = false;
+var routerStatusReqSeq = 0;
+var otaPollInFlight = false;
 
 function getVaultIP(){
   try{
@@ -50,6 +54,7 @@ function escHtml(s){
 }
 function escJs(s){
   return String(s == null ? '' : s)
+    .replace(/&/g,'&amp;')
     .replace(/\\/g,'\\\\')
     .replace(/'/g,"\\'")
     .replace(/"/g,'&quot;')
@@ -146,7 +151,7 @@ async function apiPost(url, payload, opts){
     if(!r.ok || d.ok === false){ toast(d.error || 'حدث خطأ', true); return null; }
     var okMsg = (typeof d.ok === 'string' && d.ok) ? d.ok : (d.message || d.detail || '');
     if(okMsg) toast(okMsg, false);
-    if(!(opts && opts.skipOverview)) loadOverview();
+    if(!(opts && opts.skipOverview)) loadOverview(true);
     return d;
   }catch(e){ toast('فشل الاتصال بالراوتر', true); return null; }
 }
@@ -170,11 +175,15 @@ function renderCardSSIDs(elId, list, pillCls){
   }).join('');
 }
 
-async function loadOverview(){
+async function loadOverview(force){
+  if(!force && overviewInFlight) return;
+  var seq = ++overviewReqSeq;
+  overviewInFlight = true;
   try{
     var r = await fetch('/admin/api/overview', {cache:'no-store'});
     if(r.status === 401){ window.location.href='/admin/login'; return; }
     var d = await r.json();
+    if(seq !== overviewReqSeq) return;
     lastData = d;
 
     var kaSec = (d.keepalive_timeout_sec !== undefined ? d.keepalive_timeout_sec : 60);
@@ -361,6 +370,9 @@ async function loadOverview(){
         ' <button class="b-red" style="padding:2px 6px;margin-left:6px" onclick="bypassAction(\'del\',\''+escJs(m)+'\')">×</button></span>';
     }).join('') || '<span style="color:#64748b;font-size:12px">لا توجد أجهزة مستثناة</span>';
   }catch(e){}
+  finally{
+    if(seq === overviewReqSeq) overviewInFlight = false;
+  }
 }
 
 // --- User & Calendar Expiry Modals ---
@@ -1018,6 +1030,7 @@ function fmtBps(v){
 }
 
 async function loadRouterStatus(target){
+  var seq = ++routerStatusReqSeq;
   var errBox = document.getElementById('router_err');
   errBox.style.display = 'none';
   document.getElementById('r_ports_grid').innerHTML = '<div style="color:#94a3b8;padding:12px">جارٍ سحب الحالة الحية من الراوتر...</div>';
@@ -1025,6 +1038,7 @@ async function loadRouterStatus(target){
     var r = await fetch('/admin/api/router/status?target=' + encodeURIComponent(target), {cache:'no-store'});
     if(r.status === 401){ window.location.href='/admin/login'; return; }
     var d = await r.json();
+    if(seq !== routerStatusReqSeq || target !== curRouter) return;
     if(!d.ok){
       errBox.textContent = d.error || 'تعذر قراءة بيانات الراوتر';
       errBox.style.display = 'block';
@@ -1253,6 +1267,7 @@ async function loadRouterStatus(target){
     allDBTables = d.tables || [];
     filterDBTables();
   }catch(e){
+    if(seq !== routerStatusReqSeq || target !== curRouter) return;
     errBox.textContent = 'خطأ في الاتصال بوحدة التحكم: ' + e;
     errBox.style.display = 'block';
   }
@@ -1653,7 +1668,11 @@ function openOTAOverlay(title, restartPortal, restartVault, applying){
   var sawDown = false;
 
   if(otaPollTimer) clearInterval(otaPollTimer);
+  otaPollInFlight = false;
   otaPollTimer = setInterval(async function(){
+    if(otaPollInFlight) return;
+    otaPollInFlight = true;
+    try{
     var elapsed = Math.floor((Date.now() - started) / 1000);
     tmrEl.textContent = 'Elapsed: ' + elapsed + 's';
 
@@ -1699,6 +1718,9 @@ function openOTAOverlay(title, restartPortal, restartVault, applying){
       clsBtn.style.display = 'inline-flex';
       msgEl.className = 'warn-box';
       msgEl.textContent = 'استغرق التحديث وقتاً أطول من المعتاد — اضغط إغلاق أو أعد تحميل الصفحة للتحقق من الحالة.';
+    }
+    }finally{
+      otaPollInFlight = false;
     }
   }, 2000);
 }
@@ -1918,7 +1940,7 @@ async function applyBatch(updates, label, forceExpert){
   var ok = await apiPost('/admin/api/router/apply', {target:curRouter, action:'db_batch', updates:updates, save:true, force_expert:!!forceExpert}, {skipOverview: true});
   if(ok){
     await loadRouterStatus(curRouter);
-    loadOverview();
+    loadOverview(true);
   }
 }
 function applyDualBandSync(){

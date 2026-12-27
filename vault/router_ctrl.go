@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -1593,6 +1594,7 @@ func (rc *RouterController) handleCreds(w http.ResponseWriter, r *http.Request) 
 			NewPass string `json:"new_pass"`
 			Enable  *bool  `json:"enable"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 			return
@@ -1695,6 +1697,7 @@ func (rc *RouterController) handleTestVF(w http.ResponseWriter, r *http.Request)
 		Pass     string `json:"pass"`
 		SaveOnOK bool   `json:"save_on_ok"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 		return
@@ -1802,6 +1805,7 @@ func (rc *RouterController) handleAuth(w http.ResponseWriter, r *http.Request) {
 			VFPass string `json:"vf_pass"`
 			Test   bool   `json:"test"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 			return
@@ -1876,6 +1880,7 @@ func (rc *RouterController) handlePSKCache(w http.ResponseWriter, r *http.Reques
 			PSKRow int    `json:"psk_row"`
 			Pass   string `json:"pass"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid json"})
 			return
@@ -1989,6 +1994,7 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 		Save        *bool          `json:"save"`
 		ForceExpert bool           `json:"force_expert"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 		return
@@ -2220,6 +2226,10 @@ func (rc *RouterController) handleBackupDownload(w http.ResponseWriter, r *http.
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	if cd := mime.FormatMediaType("attachment", map[string]string{"filename": name}); cd != "" {
+		w.Header().Set("Content-Disposition", cd)
+	} else {
+		w.Header().Set("Content-Disposition", "attachment")
+	}
 	_, _ = w.Write(data)
 }

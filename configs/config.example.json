@@ -24,6 +24,7 @@
   "lan_iface": "br0",
   "state_dir": "/mnt/usb1_1/apps",
   "mikrotik_dir": "/mnt/usb1_1",
+  "_security_note": "SECURITY WARNING: Set a strong random vault_token matching VAULT_TOKEN in /userconfig/docara.env (empty leaves Vault :9090 unauthenticated on br0), and change admin_pass from admin123 immediately.",
   "vault_token": "",
   "auto_sync_mikrotik": true,
   "event_log_save_enabled": true,

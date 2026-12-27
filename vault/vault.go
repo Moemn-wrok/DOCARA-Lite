@@ -72,6 +72,7 @@ func main() {
 	httpPort := flag.Int("http", 9090, "HTTP listen port")
 	tftpPort := flag.Int("tftp", 0, "TFTP UDP listen port (0 to disable; opt-in e.g. -tftp 69)")
 	tokenFlag := flag.String("token", os.Getenv("VAULT_TOKEN"), "Optional shared secret token for X-Vault-Token HTTP authentication")
+	requireToken := flag.Bool("require-token", false, "Refuse to start if VAULT_TOKEN / -token is empty")
 	fsckBin := flag.String("fsck", "/userconfig/fsck.fat", "Path to fsck.fat binary")
 	subDir := flag.String("dir", "apps", "Subdirectory inside USB mount")
 	lanIface := flag.String("iface", "br0", "LAN bridge interface for DHCP and Layer-2 ARP probe")
@@ -86,7 +87,10 @@ func main() {
 
 	authToken := strings.TrimSpace(*tokenFlag)
 	if authToken == "" {
-		log.Printf("WARNING: VAULT_TOKEN / -token is empty; HTTP API is running without X-Vault-Token authentication (backward-compatible mode)")
+		if *requireToken {
+			log.Fatalf("SECURITY ERROR: -require-token is enabled but VAULT_TOKEN / -token is empty")
+		}
+		log.Printf("SECURITY WARNING: VAULT_TOKEN / -token is empty! Vault HTTP API (:%d) is UNAUTHENTICATED on the LAN — any client on br0 can read secrets or execute root OTA/router commands. Set VAULT_TOKEN in /userconfig/docara.env and config.json (and pass -require-token once configured).", *httpPort)
 	}
 
 	v := &Vault{
@@ -265,14 +269,33 @@ func sanitizeName(name string) (string, error) {
 	if name == "" {
 		return "", errors.New("empty filename")
 	}
-	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+	if strings.Contains(name, "..") || strings.ContainsAny(name, `/\";`) {
 		return "", errors.New("invalid filename")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return "", errors.New("invalid filename")
+		}
 	}
 	base := filepath.Base(name)
 	if base == "." || base == ".." || base == "/" {
 		return "", errors.New("invalid filename")
 	}
 	return base, nil
+}
+
+func isProtectedExecutableName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	switch low {
+	case "docara_portal", "docara_vault", "watchdog.sh", "fsck.fat":
+		return true
+	}
+	return strings.HasSuffix(low, ".sh") || strings.HasSuffix(low, ".prev")
+}
+
+func isAllowedTFTPName(name string) bool {
+	low := strings.ToLower(strings.TrimSpace(name))
+	return low == "docara_a.txt" || low == "docara_b.txt"
 }
 
 func (v *Vault) readFileRaw(name string) ([]byte, error) {
@@ -638,6 +661,13 @@ func (v *Vault) handleFile(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(w, f)
 
 	case http.MethodPost, http.MethodPut:
+		if isProtectedExecutableName(name) {
+			writeJSON(w, http.StatusForbidden, map[string]interface{}{
+				"ok":    false,
+				"error": "direct upload of executables/scripts via /file is blocked; use /ota/upload",
+			})
+			return
+		}
 		n, streamErr := v.writeStreamFileWithHeal("", name, r.Body, maxUploadBytes)
 		if streamErr != nil {
 			http.Error(w, streamErr.Error(), http.StatusInternalServerError)
@@ -723,7 +753,7 @@ func (v *Vault) handleState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		v.mu.RLock()
+		v.mu.Lock()
 		st := detectUSB()
 		targetFile := "state_A.json"
 		targetSlot := "A"
@@ -743,9 +773,18 @@ func (v *Vault) handleState(w http.ResponseWriter, r *http.Request) {
 				targetSlot = "B"
 			}
 		}
-		v.mu.RUnlock()
-
-		if err := v.writeFileWithHeal(targetFile, data); err != nil {
+		err := v.writeAtomicSubLocked("", targetFile, data)
+		if err != nil {
+			log.Printf("Write failed for /%s (%v) - attempting USB auto-heal", targetFile, err)
+			if _, healErr := v.healUSBLocked(false); healErr != nil {
+				v.mu.Unlock()
+				http.Error(w, fmt.Sprintf("write failed (%v); heal failed (%v)", err, healErr), http.StatusInternalServerError)
+				return
+			}
+			err = v.writeAtomicSubLocked("", targetFile, data)
+		}
+		v.mu.Unlock()
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -873,6 +912,7 @@ func (v *Vault) handleTimeSync(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Time string `json:"time"` // "YYYY-MM-DD HH:MM:SS" (Cairo local time)
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid json"})
 		return
@@ -1134,6 +1174,10 @@ func (v *Vault) handleTFTPRead(clientAddr *net.UDPAddr, reqName string) {
 	name, err := sanitizeName(reqName)
 	if err != nil {
 		sendTFTPError(conn, clientAddr, 2, "invalid filename")
+		return
+	}
+	if !isAllowedTFTPName(name) {
+		sendTFTPError(conn, clientAddr, 2, "access denied")
 		return
 	}
 

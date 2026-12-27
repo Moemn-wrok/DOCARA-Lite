@@ -28,14 +28,17 @@
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
 ```
-جاوب على الأسئلة كالتالي:
-1. Primary Router IP: اضغط Enter (`10.0.0.1`) أو اكتب IP راوترك الرئيسي.
+جاوب على الأسئلة كالتالي (مطابقة لترقيم المعالج):
+1. Primary Router IP (Portal): اضغط Enter (`10.0.0.1`) أو اكتب IP راوترك الرئيسي.
 2. Network Name / Brand Subtitle: اكتب اسم شبكتك (مثال: `HOME WI-FI`).
-3. Admin Username & Password: اختار اسم وباسورد لوحة التحكم.
-4. Deployment Mode: اختار **`2`** (Dual-Router).
-5. Secondary Root Router IP: اضغط Enter (`10.0.0.2`) أو اكتب IP راوترك الثانوي.
-6. Primary Router Telnet Username & Password: اكتب بيانات التلنت بتاعة الراوتر الرئيسي (عشان `watchdog.sh` يقدر يشغّل البورتال تلقائياً بعد انقطاع الكهرباء).
-7. Telegram Token & Chat ID: اختياري (تقدر تضغط Enter دلوقتي وتضيفهم لاحقاً).
+3. Admin Panel Username: اضغط Enter (`admin`) أو اختار اسم مستخدم للوحة التحكم.
+4. Admin Panel Password: اختار كلمة مرور قوية للوحة التحكم (تجنّب إبقاء `admin123`).
+5. Deployment Mode: اختار **`2`** (Dual-Router Portal+Vault)، ثم جاوب على الأسئلة الفرعية الثلاثة:
+   * Secondary Root Router IP (Vault): اضغط Enter (`10.0.0.2`) أو اكتب IP راوترك الثانوي.
+   * Primary Router Telnet Username: اضغط Enter (`admin`) أو اكتب مستخدم تلنت الراوتر الرئيسي.
+   * Primary Router Telnet Password: اكتب باسورد تلنت الراوتر الرئيسي (يُحفظ محلياً فقط في `docara.env` ليتمكن `watchdog.sh` من تشغيل البورتال بعد انقطاع الكهرباء).
+6. Telegram Bot Token: اختياري (اضغط Enter للتخطي).
+7. Telegram Chat ID: اختياري (اضغط Enter للتخطي).
 
 **التحقق:** هيطلعلك ملفين جاهزين جوه `DOCARA-Lite\generated_configs\`: هما **`config.json`** و**`docara.env`**.
 
@@ -81,6 +84,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
 
 3. *(اختياري — موصى به)* لو عندك نسخة `fsck.fat` (معمارية ARM) ضعها في `/userconfig/fsck.fat` مع `chmod +x /userconfig/fsck.fat` عشان النظام يصلّح الفلاشة تلقائياً لو الكهربا قطعت فجأة.
 
+> **كيف يعمل ملف `/userconfig/docara.env`؟**  
+> يحتوي `docara.env` على متغيرات البيئة لـ `watchdog.sh`: `VF_IP`, `VF_PORT`, `VF_USER`, `VF_PASS`, `VAULT_IP`, `VAULT_PORT`, `OPTIONAL_BR0_MAC`. يقرأ `watchdog.sh` ملف `/userconfig/docara.env` أولاً ثم `/userconfig/vf_creds.env` (إن وُجد — وتكتبه لوحة الأدمن تلقائياً عند تحديث بيانات تلنت الراوتر الرئيسي).  
+> **ملاحظة مهمة حول OTA:** حالياً يقرأ سكريبت التحديث الهوائي (`OTA`) في `docara_vault` ملف `/userconfig/vf_creds.env` فقط؛ لذا لو غيّرت `VF_IP` أو `VF_PORT` عن القيم الافتراضية (`10.0.0.1` / `8080`)، تأكد من وضع نفس `VF_IP` و`VF_PORT` في `/userconfig/vf_creds.env` أيضاً قبل استخدام OTA، حتى يتم تحديث `vault/ota.go` في مرحلة قادمة.
+
 ---
 
 ## الخطوة 5: تشغيل النظام والتحقق منه
@@ -107,6 +114,6 @@ cat /tmp/watchdog_vf.log
 
 1. **تثبيت عناوين IP (`Auto-Static DHCP` — اختياري):**
    * لو حابب تشغّل سيرفر الـ DHCP الذكي المدمج في `docara_vault` (اللي بيثبّت لكل جهاز IP للأبد)، ادخل أولاً على صفحة الإعدادات الأصلية لكلٍ من الراوتر الرئيسي والثانوي و**أوقف سيرفر الـ DHCP الأصلي فيهما**، ثم فعّل `Auto-Static DHCP` من لوحة أدمن `DOCARA-Lite` (`http://10.0.0.1:8080/admin`).
-2. **التحديثات المستقبلية بضغطة زر (`OTA Upgrade`):**
-   * من بعد التشغيل الأول، **مش هتحتاج التلنت تاني عشان تحدّث النظام!**
+2. **التحديثات المستقبلية بضغطة زر (`OTA Upgrade` — `ARM 32-bit` فقط حالياً):**
+   * من بعد التشغيل الأول، **مش هتحتاج التلنت تاني عشان تحدّث النظام!** *(ملاحظة: فحص الـ OTA الحالي يدعم معماريات `armv5` / `armv7` فقط؛ أما أجهزة `arm64` / `mips` / `mipsle` فتُحدَّث باستبدال الملف على الفلاشة يدوياً).*
    * افتح `http://10.0.0.1:8080/admin` ← تبويب **«تحديثات النظام (OTA)»** ← ارفع ملف `docara_portal` أو `docara_vault` أو `watchdog.sh` الجديد واضغط **«ابدأ التحديث الآن»** — النظام بيفحص المعمارية، يحفظ نسخة احتياطية `.prev`، ويحدّث ويعيد التشغيل مع **Auto-Rollback** لو فشل التحديث لأي سبب.

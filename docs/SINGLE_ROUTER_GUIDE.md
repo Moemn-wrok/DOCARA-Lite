@@ -46,7 +46,7 @@
 
 ## الخطوة 3: تجربة آمنة أولاً قبل التشغيل الفعلي (اختياري وموصى به)
 
-عشان تتأكد إن البورتال شغال على راوترك من غير ما يفصل النت عن البيت، جرّب تشغّله ثواني بوضع **`-dry-run`** (مبيلمسش الفايروول خالص):
+1. **التحقق من عمل البايناري على معمارية راوترك (`-version`):**
 ```sh
 cp /mnt/usb1_1/apps/docara_portal /var/apps/docara_portal 2>/tmp/e.tmp || (mkdir -p /var/apps && cp /mnt/usb1_1/apps/docara_portal /var/apps/docara_portal)
 chmod +x /var/apps/docara_portal
@@ -54,6 +54,13 @@ chmod +x /var/apps/docara_portal
 ```
 *(استبدل `/mnt/usb1_1` بالمسار اللي ظهرلك في الخطوة 2).*  
 **التحقق:** لازم يطبعلك **`DOCARA-Lite Portal v7.2-public`** واسم المؤلف ورخصة GPLv3.
+
+2. **تجربة البوابة بوضع `-dry-run` بدون لمس الفايروول (موصى به):**  
+   أنشئ ملف `/tmp/docara_test/config.json` معزول على بورت `8099` (الخطوات الكاملة والمحتوى الجاهز في **[`docs/FAQ_AND_SAFETY.md`](FAQ_AND_SAFETY.md)**)، ثم شغّل:
+```sh
+/var/apps/docara_portal -config /tmp/docara_test/config.json -pid /tmp/docara_test/test.pid -dry-run
+```
+   افتح `http://<ROUTER_IP>:8099/login` و`http://<ROUTER_IP>:8099/admin` للتجربة، وبعدها اضغط **`Ctrl+C`** وامسح `/tmp/docara_test` قبل الخطوة 4.
 
 ---
 

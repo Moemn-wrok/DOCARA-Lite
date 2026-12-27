@@ -87,8 +87,13 @@ if [ "$NEED_HEAL" = "1" ] && [ -x "$RAM_DIR/fsck.fat" ]; then
     sleep 1
     if umount "$USB_MNT" >"$TMP_OUT" 2>&1; then
       "$RAM_DIR/fsck.fat" -a -w "$USB_DEV" >"$RAM_DIR/usb_heal.log" 2>&1
-      mount -t vfat -o rw,nosuid,nodev,noexec,noatime,nodiratime,fmask=0111,dmask=0000,allow_utime=0022,codepage=850,iocharset=iso8859-1,shortname=mixed,utf8,errors=remount-ro "$USB_DEV" "$USB_MNT" >"$TMP_OUT" 2>&1
-      echo "USB repair done. Remount exit: $?"
+      mount -t vfat -o rw,nosuid,nodev,noexec,noatime,nodiratime,fmask=0111,dmask=0000,allow_utime=0022,codepage=936,iocharset=utf8,shortname=mixed,errors=remount-ro "$USB_DEV" "$USB_MNT" >"$TMP_OUT" 2>&1
+      RC=$?
+      if [ "$RC" -ne 0 ]; then
+        mount -t vfat "$USB_DEV" "$USB_MNT" >"$TMP_OUT" 2>&1
+        RC=$?
+      fi
+      echo "USB repair done. Remount exit: $RC"
     else
       echo "WARNING: umount $USB_MNT failed, skipping fsck."
     fi

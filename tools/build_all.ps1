@@ -27,22 +27,36 @@ foreach ($t in $Targets) {
     Write-Host (" -> Building target: {0} ({1}/{2})..." -f $t.Name, $t.GOOS, $t.GOARCH) -ForegroundColor Yellow
 
     Push-Location (Join-Path $Root "portal")
-    go build -trimpath -ldflags="-s -w" -o (Join-Path $Dist ("docara_portal_" + $t.Name)) .
-    Pop-Location
+    try {
+        go build -trimpath -ldflags="-s -w" -o (Join-Path $Dist ("docara_portal_" + $t.Name)) .
+        if ($LASTEXITCODE -ne 0) {
+            throw "go build failed for docara_portal_$($t.Name) (exit code $LASTEXITCODE)"
+        }
+    } finally {
+        Pop-Location
+    }
 
     Push-Location (Join-Path $Root "vault")
-    go build -trimpath -ldflags="-s -w" -o (Join-Path $Dist ("docara_vault_" + $t.Name)) .
-    Pop-Location
+    try {
+        go build -trimpath -ldflags="-s -w" -o (Join-Path $Dist ("docara_vault_" + $t.Name)) .
+        if ($LASTEXITCODE -ne 0) {
+            throw "go build failed for docara_vault_$($t.Name) (exit code $LASTEXITCODE)"
+        }
+    } finally {
+        Pop-Location
+    }
 }
 
-# Generate SHA256SUMS.txt
+# Generate SHA256SUMS.txt (UTF-8 without BOM, LF line endings for Linux sha256sum -c)
 $SumFile = Join-Path $Dist "SHA256SUMS.txt"
 $Lines = @()
 Get-ChildItem -Path $Dist -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
     $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
     $Lines += "$h  $($_.Name)"
 }
-Set-Content -Path $SumFile -Value $Lines -Encoding ASCII
+$Utf8NoBom = New-Object System.Text.UTF8Encoding $false
+$SumContent = ($Lines -join "`n") + "`n"
+[System.IO.File]::WriteAllText($SumFile, $SumContent, $Utf8NoBom)
 
 Write-Host "`n=== Build Complete! Output files in: $Dist ===" -ForegroundColor Green
 Get-ChildItem $Dist | Format-Table Name, Length, LastWriteTime

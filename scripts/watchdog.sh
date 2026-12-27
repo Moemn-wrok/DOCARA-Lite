@@ -176,8 +176,12 @@ while true; do
     printf '  fi\r\n'
     printf 'fi\r\n'
     printf 'mkdir -p /var/apps\r\n'
-    printf 'rm -f /var/apps/docara_portal /var/apps/config.json\r\n'
-    printf 'curl -fsS --connect-timeout 3 -m 25 -o /var/apps/docara_portal "http://%s:%s/file?name=docara_portal" && curl -fsS --connect-timeout 3 -m 10 -o /var/apps/config.json "http://%s:%s/file?name=config.json" && chmod +x /var/apps/docara_portal\r\n' "$VAULT_IP" "$VAULT_PORT" "$VAULT_IP" "$VAULT_PORT"
+    printf 'rm -f /var/apps/docara_portal.new /var/apps/config.json.new\r\n'
+    printf 'if curl -fsS --connect-timeout 3 -m 25 -o /var/apps/docara_portal.new "http://%s:%s/file?name=docara_portal" && curl -fsS --connect-timeout 3 -m 10 -o /var/apps/config.json.new "http://%s:%s/file?name=config.json" && chmod +x /var/apps/docara_portal.new; then\r\n' "$VAULT_IP" "$VAULT_PORT" "$VAULT_IP" "$VAULT_PORT"
+    printf '  mv -f /var/apps/docara_portal.new /var/apps/docara_portal && mv -f /var/apps/config.json.new /var/apps/config.json\r\n'
+    printf 'else\r\n'
+    printf '  rm -f /var/apps/docara_portal.new /var/apps/config.json.new\r\n'
+    printf 'fi\r\n'
     printf 'if [ -x /var/apps/docara_portal ] && [ -f /var/apps/config.json ]; then\r\n'
     printf '  /var/apps/docara_portal -config /var/apps/config.json -vault http://%s:%s -daemon >/tmp/ab.log 2>&1\r\n' "$VAULT_IP" "$VAULT_PORT"
     printf '  i=0\r\n'

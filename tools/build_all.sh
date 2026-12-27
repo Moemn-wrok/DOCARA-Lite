@@ -24,6 +24,12 @@ build_pair "arm64"  "arm64"  ""  ""
 build_pair "mips"   "mips"   ""  "softfloat"
 build_pair "mipsle" "mipsle" ""  "softfloat"
 
-(cd "$DIST" && sha256sum docara_* > SHA256SUMS.txt)
+if command -v sha256sum >/dev/null 2>&1; then
+  (cd "$DIST" && sha256sum docara_* > SHA256SUMS.txt)
+elif command -v shasum >/dev/null 2>&1; then
+  (cd "$DIST" && shasum -a 256 docara_* > SHA256SUMS.txt)
+else
+  echo "WARNING: Neither sha256sum nor shasum found; skipping SHA256SUMS.txt" >&2
+fi
 echo "=== Done! Files saved in $DIST ==="
 ls -lh "$DIST"

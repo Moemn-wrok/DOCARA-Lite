@@ -22,6 +22,9 @@ if ([string]::IsNullOrWhiteSpace($AdminUser)) { $AdminUser = "admin" }
 
 $AdminPass = Read-Host "4) Admin Panel Password [Default: admin123]"
 if ([string]::IsNullOrWhiteSpace($AdminPass)) { $AdminPass = "admin123" }
+if ($AdminPass -eq "admin123") {
+    Write-Host "   [WARNING] Using weak default admin password 'admin123'! Change it in Admin Panel or config.json." -ForegroundColor Yellow
+}
 
 $Mode = Read-Host "5) Deployment Mode: (1) Single-Router USB  OR  (2) Dual-Router Portal+Vault [Default: 2]"
 if ([string]::IsNullOrWhiteSpace($Mode)) { $Mode = "2" }
@@ -35,12 +38,22 @@ if ($Mode -eq "2") {
     $VFUser = Read-Host "   -> Primary Router Telnet Username (for watchdog.sh) [Default: admin]"
     if ([string]::IsNullOrWhiteSpace($VFUser)) { $VFUser = "admin" }
     $VFPass = Read-Host "   -> Primary Router Telnet Password (saved ONLY locally in docara.env)"
+    while ($VFPass -match '["\\`$\r\n]') {
+        Write-Host "   [ERROR] Password contains unsafe shell characters (quote, backslash, backtick, dollar, or newline)." -ForegroundColor Red
+        Write-Host "           Please enter a password without these characters (recommended for ZTE Telnet + docara.env)." -ForegroundColor Yellow
+        $VFPass = Read-Host "   -> Primary Router Telnet Password (saved ONLY locally in docara.env)"
+    }
 }
 
 $TgToken = Read-Host "6) Telegram Bot Token (optional - press Enter to skip)"
 $TgChat  = Read-Host "7) Telegram Chat ID (optional - press Enter to skip)"
 $TgChatNum = 0
-if (-not [string]::IsNullOrWhiteSpace($TgChat)) { [int64]::TryParse($TgChat, [ref]$TgChatNum) | Out-Null }
+if (-not [string]::IsNullOrWhiteSpace($TgChat)) {
+    if (-not [int64]::TryParse($TgChat.Trim(), [ref]$TgChatNum)) {
+        Write-Host "   [WARNING] Invalid Telegram Chat ID '$TgChat' (must be a number, e.g. -1001234567890). Defaulting to 0 (disabled)." -ForegroundColor Yellow
+        $TgChatNum = 0
+    }
+}
 
 $cfg = Get-Content $ExampleCfg -Raw -Encoding UTF8 | ConvertFrom-Json
 $cfg.router_ip        = $RouterIP

@@ -6,6 +6,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"log"
 	"net"
@@ -222,10 +223,9 @@ func (p *Portal) tryHTTPCookieLogin(w http.ResponseWriter, r *http.Request, ip s
 			p.stateDirty = true
 			continue
 		}
-		if ck.Token == tok {
+		if ck.Token != "" && subtle.ConstantTimeCompare([]byte(ck.Token), []byte(tok)) == 1 {
 			matched = ck
 			matchedKey = m
-			break
 		}
 	}
 	if matched == nil {

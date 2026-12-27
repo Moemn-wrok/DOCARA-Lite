@@ -332,6 +332,7 @@ func (d *DHCPServer) serveLoop(pc net.PacketConn) {
 			if !stillRunning {
 				return
 			}
+			time.Sleep(100 * time.Millisecond)
 			continue
 		}
 		if n < 240 {
@@ -769,6 +770,9 @@ func (d *DHCPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 	d.mu.Lock()
 	prevIface := d.cfg.Iface
+	if strings.TrimSpace(req.ServerIP) == "" {
+		req.ServerIP = d.cfg.ServerIP
+	}
 	normalizeDHCPConfig(&req, prevIface)
 	if ipToUint32(net.ParseIP(req.PoolStart)) > ipToUint32(net.ParseIP(req.PoolEnd)) {
 		d.mu.Unlock()

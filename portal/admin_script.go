@@ -24,6 +24,21 @@ var lastLoadedDBTable = '';
 var lastLoadedDBRows = null;
 var lastOTAStatus = null;
 var otaPollTimer = null;
+var lastDHCPServerIP = '';
+
+function getVaultIP(){
+  try{
+    if(lastData && lastData.vault_url){
+      var u = new URL(lastData.vault_url);
+      if(u.hostname) return u.hostname;
+    }
+  }catch(e){}
+  if(lastData && lastData.vault_url){
+    var m = String(lastData.vault_url).replace(/^https?:\/\//,'').split('/')[0].split(':')[0];
+    if(m) return m;
+  }
+  return '';
+}
 
 function escHtml(s){
   return String(s == null ? '' : s)
@@ -39,7 +54,11 @@ function escJs(s){
     .replace(/'/g,"\\'")
     .replace(/"/g,'&quot;')
     .replace(/</g,'&lt;')
-    .replace(/>/g,'&gt;');
+    .replace(/>/g,'&gt;')
+    .replace(/\r/g,'\\r')
+    .replace(/\n/g,'\\n')
+    .replace(/\u2028/g,'\\u2028')
+    .replace(/\u2029/g,'\\u2029');
 }
 
 function togglePw(id, btn){
@@ -596,6 +615,7 @@ async function loadDHCP(){
     badge.textContent = d.running ? 'شغال ✓ (Auto-Static)' : 'متوقف';
     badge.className = d.running ? 'pill-on' : 'pill-off';
     var c = d.config || {};
+    lastDHCPServerIP = c.server_ip || '';
     document.getElementById('dhcp_enabled').checked = !!c.enabled;
     document.getElementById('dhcp_start').value = c.pool_start || '10.0.0.50';
     document.getElementById('dhcp_end').value = c.pool_end || '10.0.0.220';
@@ -624,17 +644,19 @@ async function loadDHCP(){
 }
 async function saveDHCPConfig(){
   var dnsList = document.getElementById('dhcp_dns').value.split(',').map(function(x){ return x.trim(); }).filter(Boolean);
-  var ok = await apiPost('/admin/api/dhcp/config', {
+  var srvIP = lastDHCPServerIP || getVaultIP();
+  var payload = {
     enabled: document.getElementById('dhcp_enabled').checked,
     iface: 'br0',
-    server_ip: '10.0.0.2',
     gateway: document.getElementById('dhcp_gw').value.trim() || '10.0.0.1',
     dns: dnsList.length ? dnsList : ['10.0.0.1'],
     subnet_mask: '255.255.255.0',
     pool_start: document.getElementById('dhcp_start').value.trim() || '10.0.0.50',
     pool_end: document.getElementById('dhcp_end').value.trim() || '10.0.0.220',
     lease_sec: parseInt(document.getElementById('dhcp_lease').value, 10) || 86400
-  });
+  };
+  if(srvIP) payload.server_ip = srvIP;
+  var ok = await apiPost('/admin/api/dhcp/config', payload);
   if(ok) loadDHCP();
 }
 async function importARPToDHCP(){ var ok = await apiPost('/admin/api/dhcp/lease', {action:'import_arp'}); if(ok) loadDHCP(); }
@@ -861,10 +883,10 @@ var CONFIG_DICT = {
     tip:'اتركه على القيمة الافتراضية لكل راوتر (13/14 لفودافون، 7/9 لـ WE).'
   },
   'EnableLEDCfg': {
-    lvl:'green', what:'التحكم في إضاءة لمبات راوتر فودافون (جدول LEDCfg — isSave="0").',
+    lvl:'yellow', what:'إعداد إضاءة لمبات راوتر فودافون (جدول LEDCfg — غير محفوظ في الفلاش isSave="0").',
     vals:'0 = اللمبات مطفية | 1 = اللمبات منوّرة.',
-    effect:'يطفئ أو يشغّل لمبات الواجهة فوراً؛ ولأنه غير محفوظ في الفلاش يعيد البورتال تطبيقه بعد كل انقطاع كهرباء.',
-    tip:'تحكّم به من قسم «اللمبات وكلمات المرور» لضمان حفظه وتطبيقه تلقائياً عند الإقلاع.'
+    effect:'إعداد مؤقت في الرام لا يُحفظ بعد انقطاع الكهرباء؛ لا يعيد البورتال تطبيقه تلقائياً (يُكتفى بالقراءة الحية فقط في قسم «اللمبات وكلمات المرور» لأن /dev/ledkey_m محمي بصلاحية root).',
+    tip:'استخدم الزرار الفعلي على جسم الراوتر للتحكم الآمن في اللمبات.'
   },
   'Tr069Enable': {
     lvl:'red', what:'مفتاح بروتوكول الإدارة عن بُعد من شركة الإنترنت (CWMP / ACS).',
@@ -1235,7 +1257,8 @@ async function loadRouterStatus(target){
 // --- WE PON / Optical / VoIP / VLAN / TR-069 Center ---
 async function loadPONVoIP(){
   var wrap = document.getElementById('pon_content_wrap');
-  wrap.innerHTML = '<div style="color:#94a3b8;padding:12px">جارٍ قراءة شريحة الليزر وبيانات setmac والـ VoIP من راوتر WE (10.0.0.2)...</div>';
+  var vHost = getVaultIP() || 'Vault';
+  wrap.innerHTML = '<div style="color:#94a3b8;padding:12px">جارٍ قراءة شريحة الليزر وبيانات setmac والـ VoIP من راوتر WE (' + escHtml(vHost) + ')...</div>';
   try{
     var r = await fetch('/admin/api/router/pon_voip', {cache:'no-store'});
     if(r.status === 401){ window.location.href='/admin/login'; return; }

@@ -89,6 +89,7 @@ func (p *Portal) handleAdminOTAUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxyReq.Header.Set("Content-Type", "application/octet-stream")
+	p.setVaultAuth(proxyReq)
 	if r.ContentLength > 0 && r.ContentLength <= maxBytes {
 		proxyReq.ContentLength = r.ContentLength
 	}

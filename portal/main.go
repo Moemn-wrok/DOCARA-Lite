@@ -55,6 +55,7 @@ type AppConfig struct {
 	StateDir            string            `json:"state_dir"`
 	MikrotikDir         string            `json:"mikrotik_dir"`
 	VaultURL            string            `json:"vault_url,omitempty"`
+	VaultToken          string            `json:"vault_token,omitempty"`
 	AutoSyncMikrotik    *bool             `json:"auto_sync_mikrotik"`
 	EventLogSaveEnabled *bool             `json:"event_log_save_enabled,omitempty"`
 	EventLogSaveMin     int               `json:"event_log_save_min,omitempty"`
@@ -144,6 +145,7 @@ type Portal struct {
 	cfg            AppConfig
 	dryRun         bool
 	vaultURL       string
+	vaultToken     string
 	vaultClient    *http.Client
 	probeClient    *http.Client
 	otaClient      *http.Client
@@ -580,6 +582,7 @@ func main() {
 		cfg.TelegramPingEnabled = boolPtr(true)
 	}
 	cfg.TelegramToken = strings.TrimSpace(cfg.TelegramToken)
+	cfg.VaultToken = strings.TrimSpace(cfg.VaultToken)
 	setBrandSubtitle(cfg.BrandSubtitle)
 	if cfg.BypassMACs == nil {
 		cfg.BypassMACs = []string{}
@@ -594,6 +597,7 @@ func main() {
 		cfg:            cfg,
 		dryRun:         *dryRun,
 		vaultURL:       resolvedVault,
+		vaultToken:     cfg.VaultToken,
 		vaultClient:    newLANHTTPClient(25 * time.Second),
 		probeClient:    newLANHTTPClient(4500 * time.Millisecond),
 		otaClient:      newLANHTTPClient(120 * time.Second),
@@ -818,7 +822,6 @@ func main() {
 	p.mtDirty = true
 	p.mtForceBoth = true
 	if !p.dryRun {
-		p.cleanupQoSLocked()
 		p.cleanupIptables()
 	}
 	p.mu.Unlock()
@@ -843,6 +846,10 @@ func newLANHTTPClient(timeout time.Duration) *http.Client {
 func newIPv4HTTPClient(timeout time.Duration) *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	tr := &http.Transport{
+		// InsecureSkipVerify MUST stay true for embedded ZTE routers (e.g. H1601P/F670L):
+		// target firmware ships without /etc/ssl/certs CA bundles and boots with a 1970 clock
+		// before NTP/HTTP time sync, so strict TLS verification would break Telegram Bot API
+		// and HTTPS Date-sync requests.
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp4", addr)
@@ -893,13 +900,44 @@ func (p *Portal) getUserMarkLocked(uname string) int {
 	return id
 }
 
-// --- DOCARA-Vault HTTP Client (10.0.0.2:9090) ---
+// --- DOCARA-Vault HTTP Client ---
+
+func (p *Portal) setVaultAuth(req *http.Request) {
+	if p.vaultToken != "" {
+		req.Header.Set("X-Vault-Token", p.vaultToken)
+	}
+}
+
+func (p *Portal) vaultHostIP() string {
+	if p.vaultURL == "" {
+		return ""
+	}
+	if u, err := url.Parse(p.vaultURL); err == nil {
+		if h := u.Hostname(); h != "" {
+			if ip := net.ParseIP(h).To4(); ip != nil {
+				return ip.String()
+			}
+			return h
+		}
+	}
+	hostPart := strings.TrimPrefix(strings.TrimPrefix(p.vaultURL, "http://"), "https://")
+	hostPart = strings.SplitN(hostPart, "/", 2)[0]
+	if h, _, err := net.SplitHostPort(hostPart); err == nil && h != "" {
+		return h
+	}
+	return hostPart
+}
 
 func (p *Portal) vaultGet(path string) ([]byte, int, error) {
 	if p.vaultURL == "" {
 		return nil, 0, fmt.Errorf("vault disabled")
 	}
-	resp, err := p.vaultClient.Get(p.vaultURL + path)
+	req, err := http.NewRequest(http.MethodGet, p.vaultURL+path, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	p.setVaultAuth(req)
+	resp, err := p.vaultClient.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -915,7 +953,15 @@ func (p *Portal) vaultPost(path, contentType string, payload []byte) ([]byte, in
 	if p.vaultURL == "" {
 		return nil, 0, fmt.Errorf("vault disabled")
 	}
-	resp, err := p.vaultClient.Post(p.vaultURL+path, contentType, bytes.NewReader(payload))
+	req, err := http.NewRequest(http.MethodPost, p.vaultURL+path, bytes.NewReader(payload))
+	if err != nil {
+		return nil, 0, err
+	}
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	p.setVaultAuth(req)
+	resp, err := p.vaultClient.Do(req)
 	if err != nil {
 		return nil, 0, err
 	}

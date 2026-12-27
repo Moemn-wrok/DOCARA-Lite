@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,8 @@ const (
 	defaultMountPoint = "/mnt/usb1_1_1"
 	defaultMountOpts  = "rw,nosuid,nodev,noexec,noatime,nodiratime,fmask=0111,dmask=0000,allow_utime=0022,codepage=936,iocharset=utf8,shortname=mixed,errors=remount-ro"
 	maxUploadBytes    = 32 << 20 // 32 MB
+	maxTFTPConcurrent = 4
+	maxTFTPPerMinIP   = 12
 )
 
 type USBStatus struct {
@@ -49,15 +52,16 @@ type USBStatus struct {
 }
 
 type Vault struct {
-	mu       sync.RWMutex
-	httpPort int
-	tftpPort int
-	fsckBin  string
-	subDir   string
-	lanIface string
-	lastHeal time.Time
-	dhcp     *DHCPServer
-	ctrl     *RouterController
+	mu        sync.RWMutex
+	httpPort  int
+	tftpPort  int
+	authToken string
+	fsckBin   string
+	subDir    string
+	lanIface  string
+	lastHeal  time.Time
+	dhcp      *DHCPServer
+	ctrl      *RouterController
 }
 
 func main() {
@@ -66,7 +70,8 @@ func main() {
 	debug.SetMemoryLimit(24 << 20)
 
 	httpPort := flag.Int("http", 9090, "HTTP listen port")
-	tftpPort := flag.Int("tftp", 69, "TFTP UDP listen port (0 to disable)")
+	tftpPort := flag.Int("tftp", 0, "TFTP UDP listen port (0 to disable; opt-in e.g. -tftp 69)")
+	tokenFlag := flag.String("token", os.Getenv("VAULT_TOKEN"), "Optional shared secret token for X-Vault-Token HTTP authentication")
 	fsckBin := flag.String("fsck", "/userconfig/fsck.fat", "Path to fsck.fat binary")
 	subDir := flag.String("dir", "apps", "Subdirectory inside USB mount")
 	lanIface := flag.String("iface", "br0", "LAN bridge interface for DHCP and Layer-2 ARP probe")
@@ -79,12 +84,18 @@ func main() {
 		return
 	}
 
+	authToken := strings.TrimSpace(*tokenFlag)
+	if authToken == "" {
+		log.Printf("WARNING: VAULT_TOKEN / -token is empty; HTTP API is running without X-Vault-Token authentication (backward-compatible mode)")
+	}
+
 	v := &Vault{
-		httpPort: *httpPort,
-		tftpPort: *tftpPort,
-		fsckBin:  *fsckBin,
-		subDir:   *subDir,
-		lanIface: *lanIface,
+		httpPort:  *httpPort,
+		tftpPort:  *tftpPort,
+		authToken: authToken,
+		fsckBin:   *fsckBin,
+		subDir:    *subDir,
+		lanIface:  *lanIface,
 	}
 
 	// Ensure USB is mounted RW and repaired BEFORE opening :9090 or reading state/leases
@@ -140,15 +151,19 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              fmt.Sprintf(":%d", *httpPort),
-		Handler:           mux,
+		Handler:           v.withAuth(mux),
 		ReadHeaderTimeout: 15 * time.Second,
 		ReadTimeout:       120 * time.Second,
 		WriteTimeout:      120 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("DOCARA-Vault %s started (HTTP :%d | TFTP :%d | DHCP=%v | USB: %s | OK=%v)",
-		vaultVersion, *httpPort, *tftpPort, v.dhcp.IsRunning(), st.Mnt, st.OK)
+	authState := "disabled"
+	if v.authToken != "" {
+		authState = "enabled"
+	}
+	log.Printf("DOCARA-Vault %s started (HTTP :%d | TFTP :%d | Auth=%s | DHCP=%v | USB: %s | OK=%v)",
+		vaultVersion, *httpPort, *tftpPort, authState, v.dhcp.IsRunning(), st.Mnt, st.OK)
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("HTTP server failed: %v", err)
 	}
@@ -491,22 +506,49 @@ func writeJSON(w http.ResponseWriter, code int, payload interface{}) {
 	_ = json.NewEncoder(w).Encode(payload)
 }
 
+func (v *Vault) hasValidToken(r *http.Request) bool {
+	if v.authToken == "" {
+		return true
+	}
+	got := strings.TrimSpace(r.Header.Get("X-Vault-Token"))
+	return subtle.ConstantTimeCompare([]byte(got), []byte(v.authToken)) == 1
+}
+
+func (v *Vault) withAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v.authToken == "" || r.URL.Path == "/health" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if !v.hasValidToken(r) {
+			writeJSON(w, http.StatusUnauthorized, map[string]interface{}{"ok": false, "error": "unauthorized"})
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 func (v *Vault) handleHealth(w http.ResponseWriter, r *http.Request) {
 	v.mu.RLock()
 	st := detectUSB()
 	v.mu.RUnlock()
-	st.Version = vaultVersion
-	st.Author = "Dr. Ahmed Reda Abdella"
-	st.License = "GPL-3.0"
 	code := http.StatusOK
 	if !st.OK {
 		code = http.StatusServiceUnavailable
 	}
+	// When auth token is configured, unauthenticated /health returns only minimal status
+	if v.authToken != "" && !v.hasValidToken(r) {
+		writeJSON(w, code, map[string]interface{}{"ok": st.OK})
+		return
+	}
+	st.Version = vaultVersion
+	st.Author = "Dr. Ahmed Reda Abdella"
+	st.License = "GPL-3.0"
 	writeJSON(w, code, st)
 }
 
 func (v *Vault) handleHeal(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -561,16 +603,16 @@ func (v *Vault) handleFile(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		v.mu.RLock()
-		defer v.mu.RUnlock()
-
 		st := detectUSB()
 		if st.Mnt == "" {
+			v.mu.RUnlock()
 			http.Error(w, "usb not mounted", http.StatusServiceUnavailable)
 			return
 		}
 		fullPath := filepath.Join(st.Mnt, v.subDir, name)
 		f, openErr := os.Open(fullPath)
 		if openErr != nil {
+			v.mu.RUnlock()
 			if os.IsNotExist(openErr) {
 				http.Error(w, "file not found", http.StatusNotFound)
 			} else {
@@ -578,9 +620,21 @@ func (v *Vault) handleFile(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		info, statErr := f.Stat()
+		v.mu.RUnlock()
 		defer f.Close()
 
+		if statErr != nil {
+			http.Error(w, statErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		if info.IsDir() {
+			http.Error(w, "invalid filename", http.StatusBadRequest)
+			return
+		}
+
 		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 		_, _ = io.Copy(w, f)
 
 	case http.MethodPost, http.MethodPut:
@@ -981,7 +1035,42 @@ func (v *Vault) handleProbe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "alive": alive})
 }
 
-// --- Minimal Read-Only RFC 1350 TFTP Server (Fallback) ---
+// --- Minimal Read-Only RFC 1350 TFTP Server (Opt-In Fallback) ---
+
+type tftpRateLimiter struct {
+	mu      sync.Mutex
+	history map[string][]time.Time
+}
+
+func (rl *tftpRateLimiter) allow(ip string) bool {
+	now := time.Now()
+	cutoff := now.Add(-time.Minute)
+	rl.mu.Lock()
+	defer rl.mu.Unlock()
+	ts := rl.history[ip]
+	kept := ts[:0]
+	for _, t := range ts {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) >= maxTFTPPerMinIP {
+		rl.history[ip] = kept
+		return false
+	}
+	if len(kept) == 0 && len(rl.history) >= 128 {
+		for k, list := range rl.history {
+			if len(list) == 0 || list[len(list)-1].Before(cutoff) {
+				delete(rl.history, k)
+			}
+		}
+		if len(rl.history) >= 256 {
+			return false
+		}
+	}
+	rl.history[ip] = append(kept, now)
+	return true
+}
 
 func (v *Vault) serveTFTP(port int) {
 	addr := &net.UDPAddr{Port: port}
@@ -992,10 +1081,15 @@ func (v *Vault) serveTFTP(port int) {
 	}
 	defer conn.Close()
 
+	sem := make(chan struct{}, maxTFTPConcurrent)
+	rl := &tftpRateLimiter{history: make(map[string][]time.Time)}
 	buf := make([]byte, 1024)
 	for {
 		n, clientAddr, err := conn.ReadFromUDP(buf)
 		if err != nil || n < 4 {
+			if err != nil {
+				time.Sleep(50 * time.Millisecond)
+			}
 			continue
 		}
 		op := binary.BigEndian.Uint16(buf[0:2])
@@ -1007,7 +1101,18 @@ func (v *Vault) serveTFTP(port int) {
 			continue
 		}
 		reqName := string(buf[2 : 2+end])
-		go v.handleTFTPRead(clientAddr, reqName)
+		if !rl.allow(clientAddr.IP.String()) {
+			continue
+		}
+		select {
+		case sem <- struct{}{}:
+			go func(ca *net.UDPAddr, rn string) {
+				defer func() { <-sem }()
+				v.handleTFTPRead(ca, rn)
+			}(clientAddr, reqName)
+		default:
+			sendTFTPError(conn, clientAddr, 0, "server busy")
+		}
 	}
 }
 
@@ -1033,14 +1138,14 @@ func (v *Vault) handleTFTPRead(clientAddr *net.UDPAddr, reqName string) {
 	}
 
 	v.mu.RLock()
-	defer v.mu.RUnlock()
-
 	st := detectUSB()
 	if st.Mnt == "" {
+		v.mu.RUnlock()
 		sendTFTPError(conn, clientAddr, 1, "usb not mounted")
 		return
 	}
 	f, err := os.Open(filepath.Join(st.Mnt, v.subDir, name))
+	v.mu.RUnlock()
 	if err != nil {
 		sendTFTPError(conn, clientAddr, 1, "file not found")
 		return

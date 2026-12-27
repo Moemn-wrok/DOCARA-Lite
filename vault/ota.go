@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -163,7 +164,26 @@ func scanBinaryMarkers(path string) (hasPortal, hasVault bool, err error) {
 	return hasPortal, hasVault, nil
 }
 
-func validateELFARM32(path, target string, size int64) error {
+func expectedELFSpec(goarch string) (wantClass, wantData byte, wantMachine uint16, label string, ok bool) {
+	switch goarch {
+	case "arm":
+		return 1, 1, 40, "ARM (32-bit LE)", true
+	case "arm64":
+		return 2, 1, 183, "ARM64 (64-bit LE)", true
+	case "mips":
+		return 1, 2, 8, "MIPS (32-bit BE)", true
+	case "mipsle":
+		return 1, 1, 8, "MIPSLE (32-bit LE)", true
+	default:
+		return 0, 0, 0, goarch, false
+	}
+}
+
+func validateELFForArch(path, target string, size int64) error {
+	wantClass, wantData, wantMachine, archLabel, ok := expectedELFSpec(runtime.GOARCH)
+	if !ok {
+		return fmt.Errorf("معمارية التشغيل الحالية (%s) غير مدعومة في فحص OTA", runtime.GOARCH)
+	}
 	if size < otaMinBinaryBytes {
 		return fmt.Errorf("حجم الملف صغير جداً (%d بايت) — لا يمكن أن يكون بايناري DOCARA صالح", size)
 	}
@@ -184,19 +204,23 @@ func validateELFARM32(path, target string, size int64) error {
 	if hdr[0] != 0x7f || hdr[1] != 'E' || hdr[2] != 'L' || hdr[3] != 'F' {
 		return errors.New("الملف ليس برنامج Linux ELF صالح — تأكد من البناء بـ GOOS=linux (وليس ملف Windows .exe)")
 	}
-	if hdr[4] != 1 {
-		return errors.New("معمارية الملف 64-bit غير مدعومة — يجب البناء بـ GOARCH=arm GOARM=5 (32-bit ARM)")
+	if hdr[4] != wantClass {
+		return fmt.Errorf("فئة ELF غير متوافقة (EI_CLASS=%d) — المطلوب %s", hdr[4], archLabel)
 	}
-	if hdr[5] != 1 {
-		return errors.New("ترتيب البايتات (Endianness) غير متوافق مع معالج ARM")
+	if hdr[5] != wantData {
+		return fmt.Errorf("ترتيب البايتات (Endianness=%d) غير متوافق مع معمارية %s", hdr[5], archLabel)
 	}
-	eType := binary.LittleEndian.Uint16(hdr[16:18])
-	eMachine := binary.LittleEndian.Uint16(hdr[18:20])
+	var bo binary.ByteOrder = binary.LittleEndian
+	if wantData == 2 {
+		bo = binary.BigEndian
+	}
+	eType := bo.Uint16(hdr[16:18])
+	eMachine := bo.Uint16(hdr[18:20])
 	if eType != 2 && eType != 3 {
 		return fmt.Errorf("نوع ملف ELF غير تنفيذي (e_type=%d)", eType)
 	}
-	if eMachine != 40 {
-		return fmt.Errorf("معمارية المعالج غير متوافقة (e_machine=%d) — المطلوب ARM (40) عبر GOARCH=arm GOARM=5", eMachine)
+	if eMachine != wantMachine {
+		return fmt.Errorf("معمارية المعالج غير متوافقة (e_machine=%d) — المطلوب %s (e_machine=%d)", eMachine, archLabel, wantMachine)
 	}
 
 	hasPortal, hasVault, err := scanBinaryMarkers(path)
@@ -446,7 +470,7 @@ func (v *Vault) handleOTAUpload(w http.ResponseWriter, r *http.Request) {
 		written = normSize
 		shaHex = normSha
 	} else {
-		if valErr := validateELFARM32(tmpPath, target, written); valErr != nil {
+		if valErr := validateELFForArch(tmpPath, target, written); valErr != nil {
 			_ = os.Remove(tmpPath)
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": valErr.Error()})
 			return
@@ -463,6 +487,10 @@ func (v *Vault) handleOTAUpload(w http.ResponseWriter, r *http.Request) {
 	delete(otaShaCache, finalPath)
 	otaShaMu.Unlock()
 
+	checkLabel := strings.ToUpper(runtime.GOARCH)
+	if target == "watchdog" {
+		checkLabel = "Syntax"
+	}
 	log.Printf("OTA staged & verified: target=%s file=%s size=%d sha256=%s", target, fname, written, shaHex[:12])
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok":      true,
@@ -470,7 +498,7 @@ func (v *Vault) handleOTAUpload(w http.ResponseWriter, r *http.Request) {
 		"name":    fname,
 		"size":    written,
 		"sha256":  shaHex,
-		"message": fmt.Sprintf("تم رفع وفحص %s بنجاح (%0.2f MB • ARM32/Syntax ✓)", fname, float64(written)/(1024*1024)),
+		"message": fmt.Sprintf("تم رفع وفحص %s بنجاح (%0.2f MB • %s ✓)", fname, float64(written)/(1024*1024), checkLabel),
 	})
 }
 
@@ -528,6 +556,10 @@ func (v *Vault) launchDetachedOTAScript(appsDir string, doPortal, doVault, doWat
 		httpPort = 9090
 	}
 	tftpPort := v.tftpPort
+	fallbackTokenLine := ""
+	if v.authToken != "" && !hasControlNewline(v.authToken) {
+		fallbackTokenLine = fmt.Sprintf(`[ -z "$VAULT_TOKEN" ] && VAULT_TOKEN=%s`, shellQuote(v.authToken))
+	}
 
 	script := fmt.Sprintf(`#!/bin/sh
 trap "" HUP TERM INT
@@ -539,14 +571,17 @@ DO_PORTAL=%s
 DO_VAULT=%s
 DO_WATCHDOG=%s
 IS_ROLLBACK=%s
-HTTP_PORT=%d
-TFTP_PORT=%d
 FSCK_BIN="%s"
 CURL="/tmp/wdcurl"
 [ -x "$CURL" ] || CURL="/bin/curl"
 VF_IP="10.0.0.1"
 VF_PORT="8080"
+VAULT_TOKEN=""
+[ -r /userconfig/docara.env ] && . /userconfig/docara.env
 [ -r /userconfig/vf_creds.env ] && . /userconfig/vf_creds.env
+%s
+HTTP_PORT=%d
+TFTP_PORT=%d
 
 log() { echo "$(date '+%%Y-%%m-%%d %%H:%%M:%%S'): $1" >> "$LOG"; }
 
@@ -601,7 +636,11 @@ if [ "$DO_VAULT" = "1" ] && [ -f "$STAGE/docara_vault" ]; then
     kill -9 "$p" 2>/dev/null
   done
   cp "$USB_APPS/docara_vault" /var/docara_vault && chmod +x /var/docara_vault
-  /var/docara_vault -http "$HTTP_PORT" -tftp "$TFTP_PORT" -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+  if [ -n "$VAULT_TOKEN" ]; then
+    VAULT_TOKEN="$VAULT_TOKEN" /var/docara_vault -http "$HTTP_PORT" -tftp "$TFTP_PORT" -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+  else
+    /var/docara_vault -http "$HTTP_PORT" -tftp "$TFTP_PORT" -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+  fi
   log "Started docara_vault — running health check..."
   V_OK=0
   i=0
@@ -622,7 +661,11 @@ if [ "$DO_VAULT" = "1" ] && [ -f "$STAGE/docara_vault" ]; then
       for p in $(ps | awk '/docara_vault/ && !/awk/ && !/docara_ota/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
       cp "$BACKUP/docara_vault.prev" "$USB_APPS/docara_vault"
       cp "$USB_APPS/docara_vault" /var/docara_vault && chmod +x /var/docara_vault
-      /var/docara_vault -http "$HTTP_PORT" -tftp "$TFTP_PORT" -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+      if [ -n "$VAULT_TOKEN" ]; then
+        VAULT_TOKEN="$VAULT_TOKEN" /var/docara_vault -http "$HTTP_PORT" -tftp "$TFTP_PORT" -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+      else
+        /var/docara_vault -http "$HTTP_PORT" -tftp "$TFTP_PORT" -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+      fi
       log "AUTO-ROLLBACK: docara_vault.prev restored and started"
     fi
   fi
@@ -676,9 +719,9 @@ else
 fi
 `, otaLogPath, appsDir, otaStageSubDir, otaBackupSubDir,
 		b2i(doPortal), b2i(doVault), b2i(doWatchdog), b2i(isRollback),
-		httpPort, tftpPort, fsckPath)
+		fsckPath, fallbackTokenLine, httpPort, tftpPort)
 
-	if err := os.WriteFile(otaScriptPath, []byte(script), 0755); err != nil {
+	if err := os.WriteFile(otaScriptPath, []byte(script), 0700); err != nil {
 		return fmt.Errorf("تعذر إنشاء سكريبت التحديث: %v", err)
 	}
 	cmd := exec.Command("/bin/sh", otaScriptPath)
@@ -754,7 +797,7 @@ func (v *Vault) handleOTAApply(w http.ResponseWriter, r *http.Request) {
 	if want["portal"] {
 		p := filepath.Join(stageDir, "docara_portal")
 		st, _ := os.Stat(p)
-		if err := validateELFARM32(p, "portal", st.Size()); err != nil {
+		if err := validateELFForArch(p, "portal", st.Size()); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
@@ -762,7 +805,7 @@ func (v *Vault) handleOTAApply(w http.ResponseWriter, r *http.Request) {
 	if want["vault"] {
 		p := filepath.Join(stageDir, "docara_vault")
 		st, _ := os.Stat(p)
-		if err := validateELFARM32(p, "vault", st.Size()); err != nil {
+		if err := validateELFForArch(p, "vault", st.Size()); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}

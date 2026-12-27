@@ -229,6 +229,10 @@ func (rc *RouterController) saveAuthLocked() error {
 	return nil
 }
 
+func hasControlNewline(s string) bool {
+	return strings.ContainsAny(s, "\r\n\x00")
+}
+
 // Writes /userconfig/vf_creds.env only when creds change so watchdog.sh stays in sync without flash wear
 func (rc *RouterController) syncWatchdogCredsLocked() {
 	if strings.TrimSpace(rc.auth.VFPass) == "" {
@@ -241,6 +245,9 @@ func (rc *RouterController) syncWatchdogCredsLocked() {
 	user := strings.TrimSpace(rc.auth.VFUser)
 	if user == "" {
 		user = defaultVFUser
+	}
+	if hasControlNewline(host) || hasControlNewline(user) || hasControlNewline(rc.auth.VFPass) {
+		return
 	}
 	content := fmt.Sprintf("VF_IP=%s\nVF_USER=%s\nVF_PASS=%s\n",
 		shellQuote(host), shellQuote(user), shellQuote(rc.auth.VFPass))
@@ -384,6 +391,9 @@ func readUntilAny(conn net.Conn, markers []string, timeout time.Duration) (strin
 }
 
 func testTelnetLogin(host, port, user, pass string, timeout time.Duration) error {
+	if hasControlNewline(host) || hasControlNewline(port) || hasControlNewline(user) || hasControlNewline(pass) {
+		return errors.New("بيانات الدخول تحتوي على محارف أسطر أو تحكم غير مسموحة")
+	}
 	if port == "" {
 		port = "23"
 	}
@@ -423,16 +433,23 @@ func testTelnetLogin(host, port, user, pass string, timeout time.Duration) error
 
 func (rc *RouterController) vfExec(cmd string, timeout time.Duration) (string, error) {
 	auth := rc.getAuth()
-	if strings.TrimSpace(auth.VFPass) == "" {
+	return rc.vfExecWithCreds(auth.VFHost, auth.VFUser, auth.VFPass, cmd, timeout)
+}
+
+func (rc *RouterController) vfExecWithCreds(host, user, pass, cmd string, timeout time.Duration) (string, error) {
+	if strings.TrimSpace(pass) == "" {
 		return "", errors.New("لم يتم حفظ كلمة مرور تلنت راوتر فودافون بعد — أدخلها مرة واحدة في إعدادات التحكم بالراوترين")
 	}
-	host := auth.VFHost
+	host = strings.TrimSpace(host)
 	if host == "" {
 		host = defaultVFHost
 	}
-	user := auth.VFUser
+	user = strings.TrimSpace(user)
 	if user == "" {
 		user = defaultVFUser
+	}
+	if hasControlNewline(host) || hasControlNewline(user) || hasControlNewline(pass) {
+		return "", errors.New("بيانات دخول تلنت راوتر فودافون تحتوي على محارف غير مسموحة")
 	}
 	if timeout < 8*time.Second {
 		timeout = 18 * time.Second
@@ -458,7 +475,7 @@ func (rc *RouterController) vfExec(cmd string, timeout time.Duration) (string, e
 	if _, _, err := readUntilAny(conn, []string{"password:"}, 5*time.Second); err != nil {
 		return "", fmt.Errorf("انتهت مهلة انتظار كلمة المرور على فودافون: %v", err)
 	}
-	_, _ = conn.Write([]byte(auth.VFPass + "\n"))
+	_, _ = conn.Write([]byte(pass + "\n"))
 
 	out, matched, err := readUntilAny(conn, []string{"/ $", "/ #", "$ ", "# ", "incorrect", "failed", "login:"}, 6*time.Second)
 	if err != nil {
@@ -658,6 +675,28 @@ func getLocalIfaceMAC(iface string) string {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(string(b)))
+}
+
+func getLocalIfaceIPv4(iface string) string {
+	if strings.TrimSpace(iface) == "" {
+		iface = "br0"
+	}
+	ifi, err := net.InterfaceByName(iface)
+	if err != nil {
+		return ""
+	}
+	addrs, err := ifi.Addrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		if ipn, ok := a.(*net.IPNet); ok {
+			if v4 := ipn.IP.To4(); v4 != nil {
+				return v4.String()
+			}
+		}
+	}
+	return ""
 }
 
 func parseMemFreeMB(meminfo string) uint64 {
@@ -993,7 +1032,7 @@ func (rc *RouterController) collectStatus(target string) RouterStatusPayload {
 	}
 	if target == "we" {
 		res.Model = "ZTE F670L (WE GPON ONT & Vault)"
-		res.IP = "10.0.0.2"
+		res.IP = getLocalIfaceIPv4(rc.lanIface)
 		res.LEDPersist = false
 	} else {
 		res.Model = "ZTE H1601P V9 (Vodafone Wi-Fi 6)"
@@ -1643,24 +1682,49 @@ func (rc *RouterController) handleTestVF(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 		return
 	}
+	if hasControlNewline(req.Host) || hasControlNewline(req.User) || hasControlNewline(req.Pass) {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "بيانات الدخول تحتوي على محارف أسطر غير مسموحة"})
+		return
+	}
 	auth := rc.getAuth()
+	savedHost := strings.TrimSpace(auth.VFHost)
+	if savedHost == "" {
+		savedHost = defaultVFHost
+	}
+	if sip := net.ParseIP(savedHost).To4(); sip != nil {
+		savedHost = sip.String()
+	}
 	host := strings.TrimSpace(req.Host)
 	if host == "" {
-		host = auth.VFHost
+		host = savedHost
 	}
-	if host == "" {
-		host = defaultVFHost
+	parsedHost := net.ParseIP(host).To4()
+	if parsedHost == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "عنوان IP غير صالح"})
+		return
 	}
+	host = parsedHost.String()
 	user := strings.TrimSpace(req.User)
 	if user == "" {
-		user = auth.VFUser
+		user = strings.TrimSpace(auth.VFUser)
 	}
 	if user == "" {
 		user = defaultVFUser
 	}
 	pass := req.Pass
 	if pass == "" {
+		if host != savedHost {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"ok":    false,
+				"error": "يجب إدخال كلمة المرور عند اختبار عنوان IP مختلف عن العنوان المحفوظ",
+			})
+			return
+		}
 		pass = auth.VFPass
+	}
+	if hasControlNewline(user) || hasControlNewline(pass) {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "بيانات الدخول تحتوي على محارف أسطر غير مسموحة"})
+		return
 	}
 
 	rc.vfMu.Lock()
@@ -1725,29 +1789,59 @@ func (rc *RouterController) handleAuth(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 			return
 		}
-		rc.mu.Lock()
-		if h := strings.TrimSpace(req.VFHost); h != "" && net.ParseIP(h).To4() != nil {
-			rc.auth.VFHost = h
+		if hasControlNewline(req.VFHost) || hasControlNewline(req.VFUser) || hasControlNewline(req.VFPass) {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "بيانات الدخول تحتوي على محارف أسطر غير مسموحة"})
+			return
+		}
+		cur := rc.getAuth()
+		candHost := strings.TrimSpace(cur.VFHost)
+		if candHost == "" {
+			candHost = defaultVFHost
+		}
+		if h := strings.TrimSpace(req.VFHost); h != "" {
+			ip := net.ParseIP(h).To4()
+			if ip == nil {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "عنوان IP غير صالح"})
+				return
+			}
+			candHost = ip.String()
+		}
+		candUser := strings.TrimSpace(cur.VFUser)
+		if candUser == "" {
+			candUser = defaultVFUser
 		}
 		if u := strings.TrimSpace(req.VFUser); u != "" {
-			rc.auth.VFUser = u
+			candUser = u
 		}
+		candPass := cur.VFPass
 		if req.VFPass != "" {
-			rc.auth.VFPass = req.VFPass
+			candPass = req.VFPass
 		}
+		if hasControlNewline(candHost) || hasControlNewline(candUser) || hasControlNewline(candPass) {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "بيانات الدخول تحتوي على محارف أسطر غير مسموحة"})
+			return
+		}
+		if req.Test {
+			if _, err := rc.vfExecWithCreds(candHost, candUser, candPass, "echo ok", 8*time.Second); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
+				return
+			}
+		}
+		rc.mu.Lock()
+		rc.auth.VFHost = candHost
+		rc.auth.VFUser = candUser
+		rc.auth.VFPass = candPass
 		err := rc.saveAuthLocked()
 		rc.mu.Unlock()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
+		msg := "تم حفظ بيانات تلنت راوتر فودافون ومزامنة watchdog بنجاح"
 		if req.Test {
-			if _, err := rc.vfExec("echo ok", 8*time.Second); err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
-				return
-			}
+			msg = "تم حفظ بيانات تلنت راوتر فودافون ومزامنة watchdog واختبار الاتصال بنجاح"
 		}
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": "تم حفظ بيانات تلنت راوتر فودافون ومزامنة watchdog واختبار الاتصال بنجاح"})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": msg})
 
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1859,7 +1953,7 @@ type dbUpdateItem struct {
 
 func isCriticalTable(tbl string) bool {
 	switch strings.ToLower(tbl) {
-	case "portbinding", "gponcfg", "vlan", "ethvlan", "mgtserver", "tr069info", "dhcp4sserver":
+	case "portbinding", "gponcfg", "vlan", "ethvlan", "mgtserver", "tr069info", "dhcp4sserver", "bridge":
 		return true
 	}
 	return false
@@ -1963,7 +2057,11 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 				writeJSON(w, http.StatusForbidden, map[string]interface{}{"ok": false, "error": "حماية Anti-Lockout: ممنوع تعطيل Telnet من اللوحة حتى لا ينقطع التحكم في الراوتر"})
 				return
 			}
-			if target == "we" && isCriticalTable(u.Table) && !req.ForceExpert {
+			if strings.EqualFold(u.Table, "TelnetCfg") && strings.EqualFold(u.Key, "Wan_Enable") && strings.TrimSpace(u.Val) != "0" {
+				writeJSON(w, http.StatusForbidden, map[string]interface{}{"ok": false, "error": "حماية أمنية: ممنوع فتح Telnet للإنترنت الخارجي (Wan_Enable)"})
+				return
+			}
+			if isCriticalTable(u.Table) && !req.ForceExpert {
 				writeJSON(w, http.StatusForbidden, map[string]interface{}{
 					"ok":    false,
 					"error": fmt.Sprintf("حماية حمراء: جدول %s حساس (بريدج/فايبر/TR-069/DHCP) — فعّل «وضع الخبير» أولاً لتعديله.", u.Table),

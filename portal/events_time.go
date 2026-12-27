@@ -721,6 +721,7 @@ func (p *Portal) scanVFTelnetSessions() {
 	if err != nil {
 		return
 	}
+	vaultIP := p.vaultHostIP()
 	cur := make(map[string]string)
 	for i, ln := range strings.Split(string(raw), "\n") {
 		if i == 0 {
@@ -735,7 +736,7 @@ func (p *Portal) scanVFTelnetSessions() {
 			continue
 		}
 		rip, rport := parseProcHexIPPort(f[2])
-		if rip == "" || rip == "127.0.0.1" || rip == "10.0.0.2" {
+		if rip == "" || rip == "127.0.0.1" || (vaultIP != "" && rip == vaultIP) {
 			continue
 		}
 		key := fmt.Sprintf("%s:%d", rip, rport)
@@ -1014,14 +1015,10 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		}
 	}
 
-	weIP := "10.0.0.2"
-	if p.vaultURL != "" {
-		hostPart := strings.TrimPrefix(strings.TrimPrefix(p.vaultURL, "http://"), "https://")
-		if h, _, err := net.SplitHostPort(strings.SplitN(hostPart, "/", 2)[0]); err == nil && net.ParseIP(h) != nil {
-			weIP = h
-		}
+	peerIf := ""
+	if weIP := p.vaultHostIP(); weIP != "" {
+		peerIf = detectLocalPeerIface(weIP)
 	}
-	peerIf := detectLocalPeerIface(weIP)
 
 	speedMap := make(map[string][2]uint64)
 	if raw, err := os.ReadFile("/proc/laninfo/portspeed"); err == nil {

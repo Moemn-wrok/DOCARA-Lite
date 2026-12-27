@@ -6,6 +6,7 @@ package main
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -19,10 +20,95 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-const adminCookieName = "docara_admin"
+const (
+	adminCookieName       = "docara_admin"
+	adminLoginMaxAttempts = 5
+	adminLoginWindow      = 5 * time.Minute
+	adminLoginLockout     = 5 * time.Minute
+)
+
+type loginAttemptEntry struct {
+	fails        []time.Time
+	blockedUntil time.Time
+}
+
+type adminLoginLimiter struct {
+	mu      sync.Mutex
+	entries map[string]*loginAttemptEntry
+}
+
+var loginRateLimiter = &adminLoginLimiter{
+	entries: make(map[string]*loginAttemptEntry),
+}
+
+func (l *adminLoginLimiter) isBlocked(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	ent, ok := l.entries[ip]
+	if !ok {
+		return false
+	}
+	if !ent.blockedUntil.IsZero() && now.Before(ent.blockedUntil) {
+		return true
+	}
+	if !ent.blockedUntil.IsZero() && !now.Before(ent.blockedUntil) {
+		ent.blockedUntil = time.Time{}
+		ent.fails = nil
+	}
+	return false
+}
+
+// recordFailure records a failed attempt and returns true only on the transition into lockout.
+func (l *adminLoginLimiter) recordFailure(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.entries) > 256 {
+		cutoff := now.Add(-adminLoginWindow)
+		for k, e := range l.entries {
+			if (e.blockedUntil.IsZero() || !now.Before(e.blockedUntil)) &&
+				(len(e.fails) == 0 || e.fails[len(e.fails)-1].Before(cutoff)) {
+				delete(l.entries, k)
+			}
+		}
+		if len(l.entries) > 512 {
+			return false
+		}
+	}
+	ent, ok := l.entries[ip]
+	if !ok {
+		ent = &loginAttemptEntry{}
+		l.entries[ip] = ent
+	}
+	cutoff := now.Add(-adminLoginWindow)
+	kept := ent.fails[:0]
+	for _, t := range ent.fails {
+		if t.After(cutoff) {
+			kept = append(kept, t)
+		}
+	}
+	kept = append(kept, now)
+	ent.fails = kept
+	if len(kept) >= adminLoginMaxAttempts {
+		ent.blockedUntil = now.Add(adminLoginLockout)
+		ent.fails = nil
+		return true
+	}
+	return false
+}
+
+func (l *adminLoginLimiter) clear(ip string) {
+	l.mu.Lock()
+	delete(l.entries, ip)
+	l.mu.Unlock()
+}
+
+func constantTimeEqualStr(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
 
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
@@ -91,14 +177,23 @@ func (p *Portal) isAdminAuth(r *http.Request) bool {
 		return false
 	}
 	tok := strings.TrimSpace(c.Value)
+	now := time.Now()
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	exp, ok := p.adminTokens[tok]
-	if !ok || time.Now().After(exp) {
-		delete(p.adminTokens, tok)
+	matchedKey := ""
+	for k, exp := range p.adminTokens {
+		if now.After(exp) {
+			delete(p.adminTokens, k)
+			continue
+		}
+		if k != "" && constantTimeEqualStr(k, tok) {
+			matchedKey = k
+		}
+	}
+	if matchedKey == "" {
 		return false
 	}
-	p.adminTokens[tok] = time.Now().Add(24 * time.Hour)
+	p.adminTokens[matchedKey] = now.Add(24 * time.Hour)
 	return true
 }
 
@@ -175,32 +270,47 @@ func (p *Portal) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	ip := clientIP(r)
+	now := time.Now()
+	if loginRateLimiter.isBlocked(ip, now) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		renderAdminLogin(w, "تم إيقاف محاولات الدخول مؤقتاً بسبب كثرة المحاولات الفاشلة — انتظر بضع دقائق")
+		return
+	}
 	_ = r.ParseForm()
 	u := strings.TrimSpace(r.FormValue("username"))
 	pw := r.FormValue("password")
 
 	p.mu.Lock()
-	now := time.Now()
 	for k, exp := range p.adminTokens {
 		if now.After(exp) {
 			delete(p.adminTokens, k)
 		}
 	}
-	ok := (u == p.cfg.AdminUser && pw == p.cfg.AdminPass)
+	userOK := constantTimeEqualStr(u, p.cfg.AdminUser)
+	passOK := constantTimeEqualStr(pw, p.cfg.AdminPass)
+	ok := userOK && passOK
 	var tok string
 	if ok {
 		tok = newAdminToken()
 		p.adminTokens[tok] = now.Add(24 * time.Hour)
-		p.logEventLocked("vf", "portal", "ok", fmt.Sprintf("دخول لوحة الأدمن (%s)", u), "IP: "+clientIP(r))
+		p.logEventLocked("vf", "portal", "ok", fmt.Sprintf("دخول لوحة الأدمن (%s)", u), "IP: "+ip)
 	} else {
-		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("محاولة دخول فاشلة للوحة الأدمن (%s)", u), "IP: "+clientIP(r))
+		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("محاولة دخول فاشلة للوحة الأدمن (%s)", u), "IP: "+ip)
 	}
 	p.mu.Unlock()
 
 	if !ok {
+		if loginRateLimiter.recordFailure(ip, now) {
+			p.logEvent("vf", "portal", "warn", "حظر مؤقت لمحاولات دخول الأدمن (Rate Limit)", "IP: "+ip)
+			w.WriteHeader(http.StatusTooManyRequests)
+			renderAdminLogin(w, "تم إيقاف محاولات الدخول مؤقتاً بسبب كثرة المحاولات الفاشلة — انتظر بضع دقائق")
+			return
+		}
 		renderAdminLogin(w, "بيانات الأدمن غير صحيحة")
 		return
 	}
+	loginRateLimiter.clear(ip)
 	http.SetCookie(w, &http.Cookie{
 		Name:     adminCookieName,
 		Value:    tok,
@@ -1418,6 +1528,10 @@ func (p *Portal) handleAdminVaultHeal(w http.ResponseWriter, r *http.Request) {
 	if !p.requireAdmin(w, r) {
 		return
 	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	msg, err := p.vaultHeal()
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -1443,6 +1557,10 @@ func (p *Portal) handleAdminMTDownload(w http.ResponseWriter, r *http.Request) {
 
 func (p *Portal) handleAdminForcePin(w http.ResponseWriter, r *http.Request) {
 	if !p.requireAdmin(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
 	if !p.isTelegramEnabled() {
@@ -1572,7 +1690,7 @@ func (p *Portal) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		p.cfg.AdminUser = u
 		credsChanged = true
 	}
-	if req.AdminPass != "" && req.AdminPass != p.cfg.AdminPass {
+	if req.AdminPass != "" && !constantTimeEqualStr(req.AdminPass, p.cfg.AdminPass) {
 		p.cfg.AdminPass = req.AdminPass
 		credsChanged = true
 	}
@@ -2410,18 +2528,13 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 			if !meta.Enable {
-				weIP := "10.0.0.2"
-				if p.vaultURL != "" {
-					hostPart := strings.TrimPrefix(strings.TrimPrefix(p.vaultURL, "http://"), "https://")
-					if h, _, err := net.SplitHostPort(strings.SplitN(hostPart, "/", 2)[0]); err == nil && net.ParseIP(h) != nil {
-						weIP = h
+				if weIP := p.vaultHostIP(); weIP != "" {
+					if peerIf := detectLocalPeerIface(weIP); peerIf != "" && strings.EqualFold(peerIf, meta.IFName) {
+						writeJSON(w, http.StatusForbidden, map[string]string{
+							"error": fmt.Sprintf("حماية Anti-Lockout: ممنوع قفل بورت %s لأنه كابل الربط بين راوتر فودافون وراوتر WE!", meta.IFName),
+						})
+						return
 					}
-				}
-				if peerIf := detectLocalPeerIface(weIP); peerIf != "" && strings.EqualFold(peerIf, meta.IFName) {
-					writeJSON(w, http.StatusForbidden, map[string]string{
-						"error": fmt.Sprintf("حماية Anti-Lockout: ممنوع قفل بورت %s لأنه كابل الربط بين راوتر فودافون وراوتر WE!", meta.IFName),
-					})
-					return
 				}
 				if ethRaw, err := runCmd("sendcmd", "1", "DB", "p", "EthPortConfProduct"); err == nil {
 					for _, pr := range parseLocalXMLRows(ethRaw) {
@@ -2472,6 +2585,10 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				}
 				if strings.EqualFold(u.Table, "TelnetCfg") && (strings.EqualFold(u.Key, "TS_Enable") || strings.EqualFold(u.Key, "Lan_Enable")) && u.Val == "0" {
 					writeJSON(w, http.StatusForbidden, map[string]string{"error": "حماية Anti-Lockout: ممنوع تعطيل Telnet من اللوحة"})
+					return
+				}
+				if strings.EqualFold(u.Table, "TelnetCfg") && strings.EqualFold(u.Key, "Wan_Enable") && strings.TrimSpace(u.Val) != "0" {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "حماية أمنية: ممنوع فتح Telnet للإنترنت الخارجي (Wan_Enable)"})
 					return
 				}
 				if isCriticalVFTable(u.Table) && !meta.ForceExpert {

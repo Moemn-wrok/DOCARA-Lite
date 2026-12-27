@@ -13,6 +13,7 @@ import (
 	"log"
 	"math"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -188,7 +189,12 @@ func (p *Portal) probeViaVault(ipStr, expectedMAC string) (alive bool, used bool
 		return false, false
 	}
 	u := fmt.Sprintf("%s/probe?ip=%s&mac=%s", p.vaultURL, url.QueryEscape(ipStr), url.QueryEscape(expectedMAC))
-	resp, err := cli.Get(u)
+	req, err := http.NewRequest(http.MethodGet, u, nil)
+	if err != nil {
+		return false, false
+	}
+	p.setVaultAuth(req)
+	resp, err := cli.Do(req)
 	if err != nil {
 		return false, false
 	}
@@ -509,13 +515,6 @@ func (p *Portal) cleanupIptables() {
 	_, _ = runIPT("-t", "nat", "-F", "DOCARA_NAT")
 	_, _ = runIPT("-t", "nat", "-X", "DOCARA_NAT")
 
-	delIPTAll("-t", "mangle", "-D", "PREROUTING", "-i", lan, "-j", "DOCARA_QOS_UP")
-	_, _ = runIPT("-t", "mangle", "-F", "DOCARA_QOS_UP")
-	_, _ = runIPT("-t", "mangle", "-X", "DOCARA_QOS_UP")
-	delIPTAll("-t", "mangle", "-D", "POSTROUTING", "-o", lan, "-j", "DOCARA_QOS_DN")
-	_, _ = runIPT("-t", "mangle", "-F", "DOCARA_QOS_DN")
-	_, _ = runIPT("-t", "mangle", "-X", "DOCARA_QOS_DN")
-
 	delIPTAll("-D", "FORWARD", "-i", lan, "!", "-o", lan, "-j", "DOCARA_FWD")
 	delIPTAll("-D", "FORWARD", "-o", lan, "!", "-i", lan, "-j", "DOCARA_FWD_DN")
 	delIPTAll("-D", "FORWARD", "-i", lan, "!", "-o", lan, "-j", "DOCARA_ACCT_UP")
@@ -759,8 +758,6 @@ func (p *Portal) initQoS() {
 	defer p.mu.Unlock()
 	p.initQoSLocked()
 }
-
-func (p *Portal) cleanupQoSLocked() {}
 
 func (p *Portal) initQoSLocked() {
 	if p.dryRun {
@@ -1103,17 +1100,20 @@ func formatPingIcon(msInt int) string {
 // High-precision ping: 1) 4-sample median Root ICMP via WE Vault /ping -> 2) 3-sample median TCP RTT (uid=500 safe)
 func (p *Portal) probeRealPing() string {
 	if p.vaultURL != "" && p.probeClient != nil {
-		resp, err := p.probeClient.Get(p.vaultURL + "/ping?host=8.8.8.8&samples=4")
-		if err == nil {
-			body, rerr := io.ReadAll(io.LimitReader(resp.Body, 2048))
-			_ = resp.Body.Close()
-			if rerr == nil && resp.StatusCode == 200 {
-				var res struct {
-					OK bool `json:"ok"`
-					MS int  `json:"ms"`
-				}
-				if json.Unmarshal(body, &res) == nil && res.OK && res.MS >= 0 {
-					return formatPingIcon(res.MS)
+		if req, rerr := http.NewRequest(http.MethodGet, p.vaultURL+"/ping?host=8.8.8.8&samples=4", nil); rerr == nil {
+			p.setVaultAuth(req)
+			resp, err := p.probeClient.Do(req)
+			if err == nil {
+				body, berr := io.ReadAll(io.LimitReader(resp.Body, 2048))
+				_ = resp.Body.Close()
+				if berr == nil && resp.StatusCode == 200 {
+					var res struct {
+						OK bool `json:"ok"`
+						MS int  `json:"ms"`
+					}
+					if json.Unmarshal(body, &res) == nil && res.OK && res.MS >= 0 {
+						return formatPingIcon(res.MS)
+					}
 				}
 			}
 		}

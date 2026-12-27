@@ -15,6 +15,8 @@ VF_USER="admin"
 VF_PASS=""
 VAULT_IP="10.0.0.2"
 VAULT_PORT="9090"
+VAULT_TOKEN=""
+TFTP_PORT="0"
 OPTIONAL_BR0_MAC=""
 FSCK_BIN="/userconfig/fsck.fat"
 LOG="/tmp/watchdog_vf.log"
@@ -32,6 +34,10 @@ fi
 if [ ! -f /tmp/unlock.log ] && [ -x /userconfig/unlock.sh ]; then
   sh /userconfig/unlock.sh >/tmp/unlock.log 2>&1
 fi
+
+sh_squote() {
+  printf '%s' "$1" | sed "s/'/'\\\\''/g"
+}
 
 log() {
   LINES=$(awk 'END{print NR+0}' "$LOG" 2>/dev/null)
@@ -82,7 +88,11 @@ ensure_usb_and_vault() {
       cp "$USB_MNT/apps/docara_vault" /var/docara_vault
       chmod +x /var/docara_vault
       [ -w /proc/sys/vm/overcommit_memory ] && echo 1 > /proc/sys/vm/overcommit_memory 2>/dev/null
-      /var/docara_vault -http "$VAULT_PORT" -tftp 69 -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+      if [ -n "$VAULT_TOKEN" ]; then
+        VAULT_TOKEN="$VAULT_TOKEN" /var/docara_vault -http "$VAULT_PORT" -tftp "${TFTP_PORT:-0}" -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+      else
+        /var/docara_vault -http "$VAULT_PORT" -tftp "${TFTP_PORT:-0}" -fsck "$FSCK_BIN" </dev/null >/tmp/vault.log 2>&1 &
+      fi
       log "Started docara_vault from RAM (USB=$USB_MNT)"
       sleep 2
     fi
@@ -127,7 +137,12 @@ while true; do
     continue
   fi
 
-  if ! "$WDCURL" --connect-timeout 2 -m 3 "http://127.0.0.1:${VAULT_PORT}/health" >/dev/null 2>&1; then
+  if [ -n "$VAULT_TOKEN" ]; then
+    "$WDCURL" -H "X-Vault-Token: $VAULT_TOKEN" --connect-timeout 2 -m 3 "http://127.0.0.1:${VAULT_PORT}/health" >/dev/null 2>&1
+  else
+    "$WDCURL" --connect-timeout 2 -m 3 "http://127.0.0.1:${VAULT_PORT}/health" >/dev/null 2>&1
+  fi
+  if [ $? -ne 0 ]; then
     if [ "$LAST_STATE" != "NOVAULT" ]; then
       log "Waiting for local USB & docara_vault..."
       LAST_STATE="NOVAULT"
@@ -177,11 +192,18 @@ while true; do
     printf 'fi\r\n'
     printf 'mkdir -p /var/apps\r\n'
     printf 'rm -f /var/apps/docara_portal.new /var/apps/config.json.new\r\n'
-    printf 'if curl -fsS --connect-timeout 3 -m 25 -o /var/apps/docara_portal.new "http://%s:%s/file?name=docara_portal" && curl -fsS --connect-timeout 3 -m 10 -o /var/apps/config.json.new "http://%s:%s/file?name=config.json" && chmod +x /var/apps/docara_portal.new; then\r\n' "$VAULT_IP" "$VAULT_PORT" "$VAULT_IP" "$VAULT_PORT"
+    if [ -n "$VAULT_TOKEN" ]; then
+      ESC_VT=$(sh_squote "$VAULT_TOKEN")
+      printf "VAULT_TOKEN='%s'\r\n" "$ESC_VT"
+      printf 'if curl -fsS -H "X-Vault-Token: $VAULT_TOKEN" --connect-timeout 3 -m 25 -o /var/apps/docara_portal.new "http://%s:%s/file?name=docara_portal" && curl -fsS -H "X-Vault-Token: $VAULT_TOKEN" --connect-timeout 3 -m 10 -o /var/apps/config.json.new "http://%s:%s/file?name=config.json" && chmod +x /var/apps/docara_portal.new; then\r\n' "$VAULT_IP" "$VAULT_PORT" "$VAULT_IP" "$VAULT_PORT"
+    else
+      printf 'if curl -fsS --connect-timeout 3 -m 25 -o /var/apps/docara_portal.new "http://%s:%s/file?name=docara_portal" && curl -fsS --connect-timeout 3 -m 10 -o /var/apps/config.json.new "http://%s:%s/file?name=config.json" && chmod +x /var/apps/docara_portal.new; then\r\n' "$VAULT_IP" "$VAULT_PORT" "$VAULT_IP" "$VAULT_PORT"
+    fi
     printf '  mv -f /var/apps/docara_portal.new /var/apps/docara_portal && mv -f /var/apps/config.json.new /var/apps/config.json\r\n'
     printf 'else\r\n'
     printf '  rm -f /var/apps/docara_portal.new /var/apps/config.json.new\r\n'
     printf 'fi\r\n'
+    printf 'unset VAULT_TOKEN\r\n'
     printf 'if [ -x /var/apps/docara_portal ] && [ -f /var/apps/config.json ]; then\r\n'
     printf '  /var/apps/docara_portal -config /var/apps/config.json -vault http://%s:%s -daemon >/tmp/ab.log 2>&1\r\n' "$VAULT_IP" "$VAULT_PORT"
     printf '  i=0\r\n'
@@ -198,7 +220,7 @@ while true; do
     printf 'fi\r\n'
     printf 'WDEOF\r\n'
     sleep 1
-    printf 'sh /tmp/wd_boot.sh </dev/null; exit\r\n'
+    printf 'sh /tmp/wd_boot.sh </dev/null; rm -f /tmp/wd_boot.sh; exit\r\n'
     k=0
     while [ $k -lt 50 ]; do
       sleep 1

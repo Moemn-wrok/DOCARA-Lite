@@ -738,18 +738,23 @@ func (p *Portal) killClientConnsLocked(ip string) {
 
 // Tightly capped passthrough for HTTPS OS connectivity checks (24KB / 6s max)
 func (p *Portal) handleHTTPSConnectivityProbe(clientConn net.Conn, ip string, origIP net.IP, origPort uint16, initialBytes []byte) {
-	if !osProbeLimiter.allow(ip) || p.totalConns.Load() >= maxTotalTunnels {
+	if !osProbeLimiter.allow(ip) {
+		rstClose(clientConn)
+		return
+	}
+	if p.totalConns.Add(1) > maxTotalTunnels {
+		p.totalConns.Add(-1)
 		rstClose(clientConn)
 		return
 	}
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	upConn, err := dialer.Dial("tcp4", net.JoinHostPort(origIP.String(), strconv.Itoa(int(origPort))))
 	if err != nil {
+		p.totalConns.Add(-1)
 		rstClose(clientConn)
 		return
 	}
 
-	p.totalConns.Add(1)
 	defer func() {
 		p.totalConns.Add(-1)
 		_ = clientConn.Close()
@@ -1013,7 +1018,14 @@ func (p *Portal) handleSNIConn(clientConn net.Conn) {
 
 	p.mu.Lock()
 	if curSess, stillOK := p.sessions[ip]; !stillOK || curSess != sess || !sess.VPNLock ||
-		p.totalConns.Load() >= maxTotalTunnels || len(p.activeConns[ip])/2 >= maxTunnelsPerIP {
+		len(p.activeConns[ip])/2 >= maxTunnelsPerIP {
+		p.mu.Unlock()
+		rstClose(clientConn)
+		_ = upConn.Close()
+		return
+	}
+	if p.totalConns.Add(1) > maxTotalTunnels {
+		p.totalConns.Add(-1)
 		p.mu.Unlock()
 		rstClose(clientConn)
 		_ = upConn.Close()
@@ -1021,7 +1033,6 @@ func (p *Portal) handleSNIConn(clientConn net.Conn) {
 	}
 	p.trackConnLocked(ip, clientConn)
 	p.trackConnLocked(ip, upConn)
-	p.totalConns.Add(1)
 	p.mu.Unlock()
 
 	sess.ActiveTunnels.Add(1)
@@ -1147,7 +1158,14 @@ func (p *Portal) handleSpeedConn(clientConn net.Conn) {
 
 	p.mu.Lock()
 	if curSess, stillOK := p.sessions[ip]; !stillOK || curSess != sess || sess.VPNLock ||
-		p.totalConns.Load() >= maxTotalTunnels || len(p.activeConns[ip])/2 >= maxTunnelsPerIP {
+		len(p.activeConns[ip])/2 >= maxTunnelsPerIP {
+		p.mu.Unlock()
+		rstClose(clientConn)
+		_ = upConn.Close()
+		return
+	}
+	if p.totalConns.Add(1) > maxTotalTunnels {
+		p.totalConns.Add(-1)
 		p.mu.Unlock()
 		rstClose(clientConn)
 		_ = upConn.Close()
@@ -1155,7 +1173,6 @@ func (p *Portal) handleSpeedConn(clientConn net.Conn) {
 	}
 	p.trackConnLocked(ip, clientConn)
 	p.trackConnLocked(ip, upConn)
-	p.totalConns.Add(1)
 	p.mu.Unlock()
 
 	defer func() {

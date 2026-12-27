@@ -85,8 +85,8 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
 3. *(اختياري — موصى به)* لو عندك نسخة `fsck.fat` (معمارية ARM) ضعها في `/userconfig/fsck.fat` مع `chmod +x /userconfig/fsck.fat` عشان النظام يصلّح الفلاشة تلقائياً لو الكهربا قطعت فجأة.
 
 > **كيف يعمل ملف `/userconfig/docara.env`؟**  
-> يحتوي `docara.env` على متغيرات البيئة لـ `watchdog.sh`: `VF_IP`, `VF_PORT`, `VF_USER`, `VF_PASS`, `VAULT_IP`, `VAULT_PORT`, `OPTIONAL_BR0_MAC`. يقرأ `watchdog.sh` ملف `/userconfig/docara.env` أولاً ثم `/userconfig/vf_creds.env` (إن وُجد — وتكتبه لوحة الأدمن تلقائياً عند تحديث بيانات تلنت الراوتر الرئيسي).  
-> **ملاحظة مهمة حول OTA:** حالياً يقرأ سكريبت التحديث الهوائي (`OTA`) في `docara_vault` ملف `/userconfig/vf_creds.env` فقط؛ لذا لو غيّرت `VF_IP` أو `VF_PORT` عن القيم الافتراضية (`10.0.0.1` / `8080`)، تأكد من وضع نفس `VF_IP` و`VF_PORT` في `/userconfig/vf_creds.env` أيضاً قبل استخدام OTA، حتى يتم تحديث `vault/ota.go` في مرحلة قادمة.
+> يحتوي `docara.env` على متغيرات البيئة لـ `watchdog.sh` و`OTA`: `VF_IP`, `VF_PORT`, `VF_USER`, `VF_PASS`, `VAULT_IP`, `VAULT_PORT`, `VAULT_TOKEN`, `TFTP_PORT`, `OPTIONAL_BR0_MAC`. يقرأ كلٌ من `watchdog.sh` وسكريبت التحديث الهوائي (`OTA`) ملف `/userconfig/docara.env` أولاً ثم `/userconfig/vf_creds.env` (إن وُجد — وتكتبه لوحة الأدمن تلقائياً عند تحديث بيانات تلنت الراوتر الرئيسي)، لذلك تعمل القيم المخصصة لـ `VF_IP`/`VF_PORT` بسلاسة مع `OTA`.  
+> **خيار حماية اختياري (`VAULT_TOKEN`):** يمكنك ضبط رمز سري مشترك في `VAULT_TOKEN` داخل `/userconfig/docara.env` ونفس القيمة في `"vault_token"` داخل `config.json` لإلزام هيدر `X-Vault-Token` على جميع مسارات `docara_vault` (عدا `/health` الذي يعيد رداً مصغّراً `{"ok": true/false}` عند عدم المصادقة). عند تركه فارغاً يعمل النظام بوضع التوافق العكسي الكامل.
 
 ---
 
@@ -105,7 +105,7 @@ cat /tmp/watchdog_vf.log
 2. بعدها بيدخل عبر Telnet على الراوتر الرئيسي (`10.0.0.1`)، يسحب منه `docara_portal` و`config.json` من الخزنة، ويشغّله في الرام على بورت **`8080`**.
 
 **التحقق النهائي من المتصفح:**
-* افتح **`http://10.0.0.2:9090/health`** ← لازم يرجّعلك JSON فيه `"version": "v7.2-public"` و`"ok": true`.
+* افتح **`http://10.0.0.2:9090/health`** ← لازم يرجّعلك JSON فيه `"ok": true` *(ويُظهر `"version": "v7.2-public"` وتفاصيل الفلاشة عندما يكون `VAULT_TOKEN` فارغاً أو عند إرسال هيدر `X-Vault-Token` الصحيح)*.
 * افتح **`http://10.0.0.1:8080/admin`** ← سجّل الدخول بلوحة الأدمن! لازم تلاقي فوق مؤشر الخزنة أخضر **`VAULT OK`**.
 
 ---
@@ -114,6 +114,6 @@ cat /tmp/watchdog_vf.log
 
 1. **تثبيت عناوين IP (`Auto-Static DHCP` — اختياري):**
    * لو حابب تشغّل سيرفر الـ DHCP الذكي المدمج في `docara_vault` (اللي بيثبّت لكل جهاز IP للأبد)، ادخل أولاً على صفحة الإعدادات الأصلية لكلٍ من الراوتر الرئيسي والثانوي و**أوقف سيرفر الـ DHCP الأصلي فيهما**، ثم فعّل `Auto-Static DHCP` من لوحة أدمن `DOCARA-Lite` (`http://10.0.0.1:8080/admin`).
-2. **التحديثات المستقبلية بضغطة زر (`OTA Upgrade` — `ARM 32-bit` فقط حالياً):**
-   * من بعد التشغيل الأول، **مش هتحتاج التلنت تاني عشان تحدّث النظام!** *(ملاحظة: فحص الـ OTA الحالي يدعم معماريات `armv5` / `armv7` فقط؛ أما أجهزة `arm64` / `mips` / `mipsle` فتُحدَّث باستبدال الملف على الفلاشة يدوياً).*
+2. **التحديثات المستقبلية بضغطة زر (`OTA Upgrade`):**
+   * من بعد التشغيل الأول، **مش هتحتاج التلنت تاني عشان تحدّث النظام!** *(يتحقق فحص الـ OTA تلقائياً من مطابقة الملف لمعمارية الراوتر الجارية: `arm`، `arm64`، `mips`، أو `mipsle`).*
    * افتح `http://10.0.0.1:8080/admin` ← تبويب **«تحديثات النظام (OTA)»** ← ارفع ملف `docara_portal` أو `docara_vault` أو `watchdog.sh` الجديد واضغط **«ابدأ التحديث الآن»** — النظام بيفحص المعمارية، يحفظ نسخة احتياطية `.prev`، ويحدّث ويعيد التشغيل مع **Auto-Rollback** لو فشل التحديث لأي سبب.

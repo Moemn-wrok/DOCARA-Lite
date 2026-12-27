@@ -24,6 +24,7 @@
   "lan_iface": "br0",
   "state_dir": "/mnt/usb1_1/apps",
   "mikrotik_dir": "/mnt/usb1_1",
+  "vault_token": "",
   "auto_sync_mikrotik": true,
   "event_log_save_enabled": true,
   "event_log_save_min": 15,

@@ -2751,6 +2751,16 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				if doSave {
 					_, _ = runCmd("sendcmd", "1", "DB", "save")
 				}
+				touchesWLAN := false
+				for _, u := range meta.Updates {
+					if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") {
+						touchesWLAN = true
+						break
+					}
+				}
+				if touchesWLAN {
+					p.refreshSSIDsCache("vf")
+				}
 				p.logEvent("vf", "router", "ok",
 					fmt.Sprintf("تعديل إعدادات فودافون (H1601P) (%d حقل)", len(meta.Updates)),
 					strings.Join(parts, " | "))
@@ -2793,13 +2803,20 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 			fmt.Sprintf("%s بورت %s على راوتر %s", stWord, meta.IFName, rName),
 			"تم التطبيق والحفظ عبر وحدة WE Controller")
 	} else if meta.Action == "db_batch" {
+		touchesWLAN := false
 		var parts []string
 		for _, u := range meta.Updates {
+			if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") {
+				touchesWLAN = true
+			}
 			v := u.Val
 			if isSensitiveDBKey(u.Key) {
 				v = "***"
 			}
 			parts = append(parts, fmt.Sprintf("%s[%d].%s=%s", u.Table, u.Row, u.Key, v))
+		}
+		if touchesWLAN && (target == "vf" || target == "we") {
+			p.refreshSSIDsCache(target)
 		}
 		p.logEvent(target, "router", "ok",
 			fmt.Sprintf("تعديل إعدادات %s (%d حقل)", rName, len(meta.Updates)),

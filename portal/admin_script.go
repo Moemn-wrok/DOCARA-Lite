@@ -138,7 +138,7 @@ function setKeepalivePreset(sec){
   document.getElementById('set_keepalive_sec').value = sec;
 }
 
-async function apiPost(url, payload){
+async function apiPost(url, payload, opts){
   try{
     var r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload||{})});
     if(r.status === 401){ window.location.href='/admin/login'; return null; }
@@ -146,7 +146,7 @@ async function apiPost(url, payload){
     if(!r.ok || d.ok === false){ toast(d.error || 'حدث خطأ', true); return null; }
     var okMsg = (typeof d.ok === 'string' && d.ok) ? d.ok : (d.message || d.detail || '');
     if(okMsg) toast(okMsg, false);
-    loadOverview();
+    if(!(opts && opts.skipOverview)) loadOverview();
     return d;
   }catch(e){ toast('فشل الاتصال بالراوتر', true); return null; }
 }
@@ -1134,9 +1134,12 @@ async function loadRouterStatus(target){
         ? 'سياسة أمان ZTE تخفي كلمة المرور القديمة بـ *** عند القراءة الأولية؛ بمجرد حفظها أو تعديلها من هنا ستظهر دائماً بضغطة زر 👁️ إظهار.'
         : 'كلمة مرور الاتصال بهذه الشبكة اللاسلكية (لا تقل عن 8 أحرف). اضغط 👁️ لإظهارها أو 📋 لنسخها.';
       var titleSSID = ss.essid ? ('📶 ' + escHtml(ss.essid)) : escHtml(ss.alias);
+      var rebootBadge = ss.pending_reboot
+        ? ' <span class="pill-warn">⏳ يُطبَّق بعد إعادة التشغيل (البث الحالي: <span class="ltr">' + escHtml(ss.live_essid || '-') + '</span>)</span>'
+        : '';
       return '<div class="opt-card">' +
         '<div class="opt-hdr">' +
-          '<h4>' + titleSSID + ' <span class="pill-pri ltr">' + escHtml(ss.band) + ' • ' + escHtml(ss.ifname) + '</span> ' + (ss.enable ? '<span class="pill-on">مفعّلة</span>' : '<span class="pill-off">موقوفة</span>') + '</h4>' +
+          '<h4>' + titleSSID + ' <span class="pill-pri ltr">' + escHtml(ss.band) + ' • ' + escHtml(ss.ifname) + '</span> ' + (ss.enable ? '<span class="pill-on">مفعّلة</span>' : '<span class="pill-off">موقوفة</span>') + rebootBadge + '</h4>' +
           '<div class="row-btns">' + cacheBtn + '<button class="b-green" onclick="applySSID(' + ss.row + ',' + ss.psk_row + ')">تطبيق وتأكيد الشبكة</button></div>' +
         '</div>' +
         '<div class="form-grid">' +
@@ -1912,8 +1915,11 @@ async function applyBatch(updates, label, forceExpert){
   if(!confirm('تأكيد تطبيق ' + label + ' على راوتر ' + curRouter.toUpperCase() + ' وحفظ الإعدادات؟')) return;
   if(forceExpert && !confirm('تأكيد مزدوج (وضع الخبير): هل أنت متأكد 100% من تعديل هذا الإعداد الحرج؟')) return;
   toast('جارٍ التطبيق والحفظ...', false);
-  var ok = await apiPost('/admin/api/router/apply', {target:curRouter, action:'db_batch', updates:updates, save:true, force_expert:!!forceExpert});
-  if(ok) loadRouterStatus(curRouter);
+  var ok = await apiPost('/admin/api/router/apply', {target:curRouter, action:'db_batch', updates:updates, save:true, force_expert:!!forceExpert}, {skipOverview: true});
+  if(ok){
+    await loadRouterStatus(curRouter);
+    loadOverview();
+  }
 }
 function applyDualBandSync(){
   var v = document.getElementById('wf_dbsync').checked ? '1' : '0';

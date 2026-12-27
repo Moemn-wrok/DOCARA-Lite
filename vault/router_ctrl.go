@@ -87,20 +87,22 @@ type RouterRadioInfo struct {
 }
 
 type RouterSSIDInfo struct {
-	Row          int    `json:"row"`
-	ViewName     string `json:"view_name"`
-	IFName       string `json:"ifname"`
-	Alias        string `json:"alias"`
-	Band         string `json:"band"`
-	Enable       bool   `json:"enable"`
-	ESSID        string `json:"essid"`
-	Hidden       bool   `json:"hidden"`
-	MaxUsers     string `json:"max_users"`
-	VapIsolation bool   `json:"vap_isolation"`
-	ForceWiFi5   string `json:"force_wifi5,omitempty"`
-	PSKRow       int    `json:"psk_row"`
-	Password     string `json:"password"`
-	PassMasked   bool   `json:"pass_masked"`
+	Row           int    `json:"row"`
+	ViewName      string `json:"view_name"`
+	IFName        string `json:"ifname"`
+	Alias         string `json:"alias"`
+	Band          string `json:"band"`
+	Enable        bool   `json:"enable"`
+	ESSID         string `json:"essid"`
+	LiveESSID     string `json:"live_essid,omitempty"`
+	PendingReboot bool   `json:"pending_reboot,omitempty"`
+	Hidden        bool   `json:"hidden"`
+	MaxUsers      string `json:"max_users"`
+	VapIsolation  bool   `json:"vap_isolation"`
+	ForceWiFi5    string `json:"force_wifi5,omitempty"`
+	PSKRow        int    `json:"psk_row"`
+	Password      string `json:"password"`
+	PassMasked    bool   `json:"pass_masked"`
 }
 
 type WiFiClientInfo struct {
@@ -572,6 +574,23 @@ func parseSendcmdXML(raw string) []DBRow {
 		}
 	}
 	return rows
+}
+
+func resolveESSIDVault(dbVal, iwVal string) string {
+	d := strings.TrimSpace(dbVal)
+	if d != "" && !isMaskedStars(d) {
+		return d
+	}
+	return strings.TrimSpace(iwVal)
+}
+
+func computeSSIDMismatchVault(dbVal, iwVal, resolved string) (liveESSID string, pendingReboot bool) {
+	d := strings.TrimSpace(dbVal)
+	live := strings.TrimSpace(iwVal)
+	if live != "" && d != "" && !isMaskedStars(d) && resolved != live {
+		return live, true
+	}
+	return live, false
 }
 
 func parseIWConfigESSIDs(raw string) map[string]string {
@@ -1208,12 +1227,8 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		if !isPrimary && !en {
 			continue
 		}
-		essid := r.Fields["ESSID"]
-		if essid == "" || isMaskedStars(essid) {
-			if realName, ok := iwESSIDs[ifn]; ok && realName != "" {
-				essid = realName
-			}
-		}
+		essid := resolveESSIDVault(r.Fields["ESSID"], iwESSIDs[ifn])
+		liveESSID, pendingReboot := computeSSIDMismatchVault(r.Fields["ESSID"], iwESSIDs[ifn], essid)
 		pk := pskMap[vn]
 		pw := pk.pass
 		masked := false
@@ -1237,20 +1252,22 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 			}
 		}
 		res.SSIDs = append(res.SSIDs, RouterSSIDInfo{
-			Row:          r.No,
-			ViewName:     vn,
-			IFName:       ifn,
-			Alias:        r.Fields["Alias"],
-			Band:         band,
-			Enable:       en,
-			ESSID:        essid,
-			Hidden:       r.Fields["ESSIDHideEnable"] == "1",
-			MaxUsers:     r.Fields["MaxUserNum"],
-			VapIsolation: r.Fields["VapIsolationEnable"] == "1",
-			ForceWiFi5:   r.Fields["ForceWiFi5"],
-			PSKRow:       pk.row,
-			Password:     pw,
-			PassMasked:   masked,
+			Row:           r.No,
+			ViewName:      vn,
+			IFName:        ifn,
+			Alias:         r.Fields["Alias"],
+			Band:          band,
+			Enable:        en,
+			ESSID:         essid,
+			LiveESSID:     liveESSID,
+			PendingReboot: pendingReboot,
+			Hidden:        r.Fields["ESSIDHideEnable"] == "1",
+			MaxUsers:      r.Fields["MaxUserNum"],
+			VapIsolation:  r.Fields["VapIsolationEnable"] == "1",
+			ForceWiFi5:    r.Fields["ForceWiFi5"],
+			PSKRow:        pk.row,
+			Password:      pw,
+			PassMasked:    masked,
 		})
 	}
 
@@ -1889,12 +1906,13 @@ func (rc *RouterController) handleStatus(w http.ResponseWriter, r *http.Request)
 }
 
 func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Request) {
-	weCfg, _ := rc.weExec("sendcmd 1 DB p WLANCfg")
+	weCfg, weCfgErr := rc.weExec("sendcmd 1 DB p WLANCfg")
 	iwOut, _ := rc.weExec("iwconfig")
 	iwESSIDs := parseIWConfigESSIDs(iwOut)
 
 	apBand := make(map[string]string)
-	var ssidLabels []string
+	ssidLabels := make([]string, 0)
+	ssidsOK := (weCfgErr == nil)
 	for _, row := range parseSendcmdXML(weCfg) {
 		ifn := row.Fields["IfName"]
 		vn := row.Fields["ViewName"]
@@ -1907,10 +1925,7 @@ func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Req
 		}
 		apBand[vn] = band
 		if row.Fields["Enable"] == "1" {
-			name := iwESSIDs[ifn]
-			if name == "" && !isMaskedStars(row.Fields["ESSID"]) {
-				name = row.Fields["ESSID"]
-			}
+			name := resolveESSIDVault(row.Fields["ESSID"], iwESSIDs[ifn])
 			if name != "" {
 				ssidLabels = append(ssidLabels, fmt.Sprintf("%s: %s", band, name))
 			}
@@ -1918,11 +1933,11 @@ func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Req
 	}
 	weAD, err := rc.weExec("sendcmd 1 DB p WLANAD")
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "clients": []WiFiClientInfo{}, "ssids": ssidLabels, "error": err.Error()})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "clients": []WiFiClientInfo{}, "ssids": ssidLabels, "ssids_ok": ssidsOK, "error": err.Error()})
 		return
 	}
 	clients := parseWLANClients("we", weAD, apBand)
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "clients": clients, "ssids": ssidLabels})
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "clients": clients, "ssids": ssidLabels, "ssids_ok": ssidsOK})
 }
 
 func (rc *RouterController) handleDBTable(w http.ResponseWriter, r *http.Request) {

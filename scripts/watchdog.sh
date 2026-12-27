@@ -118,7 +118,8 @@ ensure_usb_and_vault() {
     fi
   fi
 
-  if ! ps | grep docara_vault | grep -v grep >/dev/null 2>&1; then
+  VAULT_PID=$(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)docara_vault$/){hit=1}}if(!skip&&hit)print $1}')
+  if [ -z "$VAULT_PID" ]; then
     if [ -n "$USB_MNT" ] && [ -f "$USB_MNT/apps/docara_vault" ]; then
       cp "$USB_MNT/apps/docara_vault" /var/docara_vault
       chmod +x /var/docara_vault
@@ -207,8 +208,10 @@ while true; do
     printf "cat << 'WDEOF' > /tmp/wd_boot.sh\r\n"
     printf 'N=/tmp/ab_null.tmp\r\n'
     printf 'FORCE_BOOT=%s\r\n' "$FORCE_BOOT"
-    printf 'OPT_MAC="%s"\r\n' "$OPTIONAL_BR0_MAC"
-    printf 'VF_PORT=%s\r\n' "$VF_PORT"
+    ESC_OPT_MAC=$(sh_squote "$OPTIONAL_BR0_MAC")
+    ESC_VF_PORT=$(sh_squote "$VF_PORT")
+    printf "OPT_MAC='%s'\r\n" "$ESC_OPT_MAC"
+    printf "VF_PORT='%s'\r\n" "$ESC_VF_PORT"
     printf 'local_ok() {\r\n'
     printf '  C=$(curl -s -o $N -w "%%{http_code}" --connect-timeout 3 -m 5 "http://127.0.0.1:${VF_PORT}/healthz" 2>$N)\r\n'
     printf '  [ "$C" = "200" ] && return 0\r\n'
@@ -218,7 +221,7 @@ while true; do
     printf '  fi\r\n'
     printf '  return 1\r\n'
     printf '}\r\n'
-    printf "PIDS=\$(ps 2>\$N | awk '/docara_portal/ && !/awk/ {print \$1}')\r\n"
+    printf '%s\r\n' "PIDS=\$(ps 2>\$N | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if(\$i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash)\$/){skip=1;break}if(\$i~/(^|\/)docara_portal\$/){hit=1}}if(!skip&&hit)print \$1}')"
     printf 'if [ -n "$PIDS" ]; then\r\n'
     printf '  if local_ok; then\r\n'
     printf '    echo ALREADY_""UP\r\n'
@@ -233,11 +236,11 @@ while true; do
     printf '  w=0\r\n'
     printf '  while [ $w -lt 3 ]; do\r\n'
     printf '    sleep 1\r\n'
-    printf "    ALIVE=\$(ps 2>\$N | awk '/docara_portal/ && !/awk/ {print \$1}')\r\n"
+    printf '%s\r\n' "    ALIVE=\$(ps 2>\$N | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if(\$i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash)\$/){skip=1;break}if(\$i~/(^|\/)docara_portal\$/){hit=1}}if(!skip&&hit)print \$1}')"
     printf '    [ -z "$ALIVE" ] && break\r\n'
     printf '    w=$((w+1))\r\n'
     printf '  done\r\n'
-    printf "  for p in \$(ps 2>\$N | awk '/docara_portal/ && !/awk/ {print \$1}'); do kill -9 \"\$p\" >\$N 2>&1; done\r\n"
+    printf '%s\r\n' "  for p in \$(ps 2>\$N | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if(\$i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash)\$/){skip=1;break}if(\$i~/(^|\/)docara_portal\$/){hit=1}}if(!skip&&hit)print \$1}'); do kill -9 \"\$p\" >\$N 2>&1; done"
     printf 'fi\r\n'
     printf 'if ! iptables -L FORWARD -nv 2>$N | grep "DROP.*br0.*!br0" >$N 2>&1; then\r\n'
     printf '  iptables -I FORWARD 1 -i br0 ! -o br0 -j DROP >$N 2>&1\r\n'

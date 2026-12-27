@@ -591,14 +591,14 @@ func (v *Vault) launchDetachedOTAScript(appsDir string, doPortal, doVault, doWat
 	script := fmt.Sprintf(`#!/bin/sh
 trap "" HUP TERM INT
 LOG="%s"
-USB_APPS="%s"
+USB_APPS=%s
 STAGE="$USB_APPS/%s"
 BACKUP="$USB_APPS/%s"
 DO_PORTAL=%s
 DO_VAULT=%s
 DO_WATCHDOG=%s
 IS_ROLLBACK=%s
-FSCK_BIN="%s"
+FSCK_BIN=%s
 CURL="/tmp/wdcurl"
 [ -x "$CURL" ] || CURL="/bin/curl"
 VF_IP="10.0.0.1"
@@ -619,11 +619,11 @@ sleep 1
 mkdir -p "$BACKUP"
 
 # 1. Stop watchdog.sh FIRST (while old Portal is still alive) to prevent any race condition
-for p in $(ps | awk '/watchdog\.sh/ && !/awk/ && !/docara_ota/ {print $1}'); do
+for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)watchdog\.sh$/){hit=1}}if(!skip&&hit)print $1}'); do
   kill "$p" 2>/dev/null
 done
 sleep 1
-for p in $(ps | awk '/watchdog\.sh/ && !/awk/ && !/docara_ota/ {print $1}'); do
+for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)watchdog\.sh$/){hit=1}}if(!skip&&hit)print $1}'); do
   kill -9 "$p" 2>/dev/null
 done
 log "Stopped watchdog.sh cleanly"
@@ -655,11 +655,11 @@ if [ "$DO_VAULT" = "1" ] && [ -f "$STAGE/docara_vault" ]; then
     cp "$USB_APPS/docara_vault" "$BACKUP/docara_vault.prev" && log "Backed up docara_vault.prev"
   fi
   mv "$STAGE/docara_vault" "$USB_APPS/docara_vault" && log "Installed docara_vault on USB"
-  for p in $(ps | awk '/docara_vault/ && !/awk/ && !/docara_ota/ {print $1}'); do
+  for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)docara_vault$/){hit=1}}if(!skip&&hit)print $1}'); do
     kill "$p" 2>/dev/null
   done
   sleep 2
-  for p in $(ps | awk '/docara_vault/ && !/awk/ && !/docara_ota/ {print $1}'); do
+  for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)docara_vault$/){hit=1}}if(!skip&&hit)print $1}'); do
     kill -9 "$p" 2>/dev/null
   done
   cp "$USB_APPS/docara_vault" /var/docara_vault && chmod +x /var/docara_vault
@@ -685,7 +685,7 @@ if [ "$DO_VAULT" = "1" ] && [ -f "$STAGE/docara_vault" ]; then
     log "ERROR: new docara_vault failed health check!"
     if [ "$IS_ROLLBACK" != "1" ] && [ -f "$BACKUP/docara_vault.prev" ]; then
       log "AUTO-ROLLBACK: restoring docara_vault.prev..."
-      for p in $(ps | awk '/docara_vault/ && !/awk/ && !/docara_ota/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
+      for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)docara_vault$/){hit=1}}if(!skip&&hit)print $1}'); do kill -9 "$p" 2>/dev/null; done
       cp "$BACKUP/docara_vault.prev" "$USB_APPS/docara_vault"
       cp "$USB_APPS/docara_vault" /var/docara_vault && chmod +x /var/docara_vault
       if [ -n "$VAULT_TOKEN" ]; then
@@ -744,9 +744,9 @@ if [ "$DO_PORTAL" = "1" ] && [ "$IS_ROLLBACK" != "1" ]; then
 else
   log "OTA COMPLETE!"
 fi
-`, otaLogPath, appsDir, otaStageSubDir, otaBackupSubDir,
+`, otaLogPath, shellQuote(appsDir), otaStageSubDir, otaBackupSubDir,
 		b2i(doPortal), b2i(doVault), b2i(doWatchdog), b2i(isRollback),
-		fsckPath, fallbackTokenLine, httpPort, tftpPort)
+		shellQuote(fsckPath), fallbackTokenLine, httpPort, tftpPort)
 
 	if err := os.WriteFile(otaScriptPath, []byte(script), 0700); err != nil {
 		return nil, fmt.Errorf("تعذر إنشاء سكريبت التحديث: %v", err)

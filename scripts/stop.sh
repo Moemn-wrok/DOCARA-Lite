@@ -5,14 +5,14 @@
 
 LAN_IFACE="${1:-br0}"
 
-ps | grep docara_portal | grep -v grep > /tmp/docara_pids.tmp
+ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash)$/){skip=1;break}if($i~/(^|\/)docara_portal$/){hit=1}}if(!skip&&hit)print $1}' > /tmp/docara_pids.tmp
 while read PID REST; do
   if [ -n "$PID" ]; then
     kill "$PID" > /tmp/docara_stop.err 2>&1
   fi
 done < /tmp/docara_pids.tmp
 sleep 3
-ps | grep docara_portal | grep -v grep > /tmp/docara_pids.tmp
+ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash)$/){skip=1;break}if($i~/(^|\/)docara_portal$/){hit=1}}if(!skip&&hit)print $1}' > /tmp/docara_pids.tmp
 while read PID REST; do
   if [ -n "$PID" ]; then
     kill -9 "$PID" > /tmp/docara_stop.err 2>&1

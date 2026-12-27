@@ -150,8 +150,9 @@ func TestF14_SafeAddQuotaBytesAndHandlers(t *testing.T) {
 		t.Fatalf("safeAddQuotaBytes(2GB, -5) = (%d, %v), want (0, true)", got, ok)
 	}
 	// Valid positive add
-	if got, ok := safeAddQuotaBytes(2*gbBytes, 3.5); !ok || got != 5500*mbBytes {
-		t.Fatalf("safeAddQuotaBytes(2GB, 3.5) = (%d, %v), want (%d, true)", got, ok, 5500*mbBytes)
+	wantBytes := uint64(5500) * uint64(mbBytes)
+	if got, ok := safeAddQuotaBytes(2*gbBytes, 3.5); !ok || got != wantBytes {
+		t.Fatalf("safeAddQuotaBytes(2GB, 3.5) = (%d, %v), want (%d, true)", got, ok, wantBytes)
 	}
 
 	p, tok := newTestPortalForUsers()

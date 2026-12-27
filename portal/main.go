@@ -464,6 +464,90 @@ func (p *Portal) readLocalVFLedOn() bool {
 	return on
 }
 
+// rotatingLogWriter keeps logs bounded (maxBytes active file + one .1 backup) in tmpfs.
+// Writes remain safe on rotation errors (falling back to existing fd or os.Stderr).
+type rotatingLogWriter struct {
+	mu       sync.Mutex
+	path     string
+	maxBytes int64
+	f        *os.File
+	size     int64
+}
+
+func newRotatingLogWriter(path string, maxBytes int64) (*rotatingLogWriter, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0777); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil, err
+	}
+	var sz int64
+	if info, serr := f.Stat(); serr == nil {
+		sz = info.Size()
+	}
+	return &rotatingLogWriter{
+		path:     path,
+		maxBytes: maxBytes,
+		f:        f,
+		size:     sz,
+	}, nil
+}
+
+func (w *rotatingLogWriter) rotateLocked() {
+	bak := w.path + ".1"
+	if w.f != nil {
+		_ = w.f.Close()
+		w.f = nil
+	}
+	_ = os.Remove(bak)
+	_ = os.Rename(w.path, bak)
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		// Reopen append as fallback; if that also fails, Write falls back to os.Stderr.
+		if rf, rerr := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); rerr == nil {
+			w.f = rf
+			if info, serr := rf.Stat(); serr == nil {
+				w.size = info.Size()
+			}
+		}
+		return
+	}
+	w.f = f
+	w.size = 0
+}
+
+func (w *rotatingLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.maxBytes > 0 && w.size+int64(len(p)) > w.maxBytes {
+		w.rotateLocked()
+	}
+	if w.f == nil {
+		return os.Stderr.Write(p)
+	}
+	n, err := w.f.Write(p)
+	if n > 0 {
+		w.size += int64(n)
+	}
+	if err != nil {
+		_, _ = os.Stderr.Write(p)
+		return len(p), nil
+	}
+	return n, nil
+}
+
+func (w *rotatingLogWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return nil
+	}
+	err := w.f.Close()
+	w.f = nil
+	return err
+}
+
 func main() {
 	debug.SetGCPercent(25)
 	debug.SetMemoryLimit(48 << 20)
@@ -511,6 +595,24 @@ func main() {
 	}
 
 	signal.Ignore(syscall.SIGHUP)
+
+	// Enable bounded self-rotating logging (256 KB + one .1 backup = 512 KB cap) when running detached/redirected.
+	if *logPath != "" {
+		if st, serr := os.Stderr.Stat(); serr == nil && st.Mode().IsRegular() {
+			if rw, rerr := newRotatingLogWriter(*logPath, maxLogBytes); rerr == nil {
+				log.SetOutput(rw)
+				defer func() {
+					log.SetOutput(os.Stderr)
+					_ = rw.Close()
+				}()
+			}
+		}
+	}
+
+	softFD := raiseNofileLimit(4096)
+	effectiveMaxTotalTunnels = computeEffectiveMaxTunnels(softFD)
+	log.Printf("FD limit guard: RLIMIT_NOFILE soft=%d -> effectiveMaxTotalTunnels=%d (cap=%d)",
+		softFD, effectiveMaxTotalTunnels, maxTotalTunnels)
 
 	raw, err := os.ReadFile(*cfgPath)
 	if err != nil {

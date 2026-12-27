@@ -106,6 +106,18 @@ func (l *adminLoginLimiter) clear(ip string) {
 	l.mu.Unlock()
 }
 
+func (l *adminLoginLimiter) prune(now time.Time) {
+	cutoff := now.Add(-adminLoginWindow)
+	l.mu.Lock()
+	for k, e := range l.entries {
+		if (e.blockedUntil.IsZero() || !now.Before(e.blockedUntil)) &&
+			(len(e.fails) == 0 || e.fails[len(e.fails)-1].Before(cutoff)) {
+			delete(l.entries, k)
+		}
+	}
+	l.mu.Unlock()
+}
+
 func constantTimeEqualStr(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }

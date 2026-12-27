@@ -168,6 +168,7 @@ type Portal struct {
 	fwSeq           uint64
 	natInsertIdx    int                              // dynamic rule index in DOCARA_NAT (guarded by fwMu)
 	fwdInsertIdx    int                              // dynamic rule index in DOCARA_FWD (guarded by fwMu)
+	fwdDnInsertIdx  int                              // dynamic rule index in DOCARA_FWD_DN (guarded by fwMu)
 	vpnDomains      []string
 	activeConns     map[string]map[net.Conn]struct{} // key: IP
 	totalConns      atomic.Int32
@@ -727,6 +728,7 @@ func main() {
 		blockedDnIPs:   make(map[string]time.Time),
 		natInsertIdx:   3,
 		fwdInsertIdx:   3,
+		fwdDnInsertIdx: 3,
 		vpnDomains:     normalizeDomains(cfg.VPNSNIDomains),
 		activeConns:    make(map[string]map[net.Conn]struct{}),
 		vpnLimiters:    make(map[string]*userRateLimiter),

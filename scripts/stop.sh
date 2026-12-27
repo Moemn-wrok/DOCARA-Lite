@@ -20,18 +20,26 @@ while read PID REST; do
 done < /tmp/docara_pids.tmp
 rm -f /tmp/docara_pids.tmp /var/apps/docara.pid /tmp/docara_boot.lock
 
-iptables -D INPUT -i "$LAN_IFACE" -j DOCARA_IN > /tmp/docara_stop.err 2>&1
+del_ipt_all() {
+  n=0
+  while [ "$n" -lt 16 ]; do
+    iptables "$@" > /tmp/docara_stop.err 2>&1 || break
+    n=$((n + 1))
+  done
+}
+
+del_ipt_all -D INPUT -i "$LAN_IFACE" -j DOCARA_IN
 iptables -F DOCARA_IN > /tmp/docara_stop.err 2>&1
 iptables -X DOCARA_IN > /tmp/docara_stop.err 2>&1
 
-iptables -t nat -D PREROUTING -i "$LAN_IFACE" -j DOCARA_NAT > /tmp/docara_stop.err 2>&1
+del_ipt_all -t nat -D PREROUTING -i "$LAN_IFACE" -j DOCARA_NAT
 iptables -t nat -F DOCARA_NAT > /tmp/docara_stop.err 2>&1
 iptables -t nat -X DOCARA_NAT > /tmp/docara_stop.err 2>&1
 
-iptables -D FORWARD -i "$LAN_IFACE" ! -o "$LAN_IFACE" -j DOCARA_FWD > /tmp/docara_stop.err 2>&1
-iptables -D FORWARD -o "$LAN_IFACE" ! -i "$LAN_IFACE" -j DOCARA_FWD_DN > /tmp/docara_stop.err 2>&1
-iptables -D FORWARD -i "$LAN_IFACE" ! -o "$LAN_IFACE" -j DOCARA_ACCT_UP > /tmp/docara_stop.err 2>&1
-iptables -D FORWARD -o "$LAN_IFACE" ! -i "$LAN_IFACE" -j DOCARA_ACCT_DN > /tmp/docara_stop.err 2>&1
+del_ipt_all -D FORWARD -i "$LAN_IFACE" ! -o "$LAN_IFACE" -j DOCARA_FWD
+del_ipt_all -D FORWARD -o "$LAN_IFACE" ! -i "$LAN_IFACE" -j DOCARA_FWD_DN
+del_ipt_all -D FORWARD -i "$LAN_IFACE" ! -o "$LAN_IFACE" -j DOCARA_ACCT_UP
+del_ipt_all -D FORWARD -o "$LAN_IFACE" ! -i "$LAN_IFACE" -j DOCARA_ACCT_DN
 
 iptables -F DOCARA_FWD > /tmp/docara_stop.err 2>&1
 iptables -F DOCARA_FWD_DN > /tmp/docara_stop.err 2>&1

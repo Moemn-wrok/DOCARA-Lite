@@ -13,6 +13,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -25,10 +26,16 @@ import (
 )
 
 const (
-	adminCookieName       = "docara_admin"
-	adminLoginMaxAttempts = 5
-	adminLoginWindow      = 5 * time.Minute
-	adminLoginLockout     = 5 * time.Minute
+	adminCookieName        = "docara_admin"
+	adminLoginMaxAttempts  = 5
+	adminLoginWindow       = 5 * time.Minute
+	adminLoginLockout      = 5 * time.Minute
+	hotspotLoginMaxFails   = 10
+	hotspotLoginWindow     = 2 * time.Minute
+	hotspotLoginLockout    = 2 * time.Minute
+	defaultMaxJSONBytes    = 256 << 10
+	maxMTImportJSONBytes   = 1 << 20
+	maxQuotaGB             = 1e6
 )
 
 type loginAttemptEntry struct {
@@ -43,6 +50,82 @@ type adminLoginLimiter struct {
 
 var loginRateLimiter = &adminLoginLimiter{
 	entries: make(map[string]*loginAttemptEntry),
+}
+
+var hotspotLoginLimiter = &adminLoginLimiter{
+	entries: make(map[string]*loginAttemptEntry),
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func safeAddQuotaBytes(cur uint64, deltaGB float64) (uint64, bool) {
+	if !isFinite(deltaGB) || math.Abs(deltaGB) > maxQuotaGB {
+		return cur, false
+	}
+	maxBytesF := maxQuotaGB * float64(gbBytes)
+	curF := float64(cur)
+	nextF := curF + math.Round(deltaGB*float64(gbBytes))
+	if !isFinite(nextF) || nextF > maxBytesF {
+		return cur, false
+	}
+	if nextF <= 0 {
+		return 0, true
+	}
+	return uint64(math.Round(nextF)), true
+}
+
+func checkSameOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+func isJSONContentType(r *http.Request) bool {
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil {
+		return strings.HasPrefix(strings.ToLower(ct), "application/json")
+	}
+	return strings.EqualFold(mt, "application/json")
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, maxBytes int64, dst interface{}) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	return json.NewDecoder(r.Body).Decode(dst)
+}
+
+func (p *Portal) requirePostSecurity(w http.ResponseWriter, r *http.Request, requireJSON bool) bool {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"ok": false, "error": "method not allowed"})
+		return false
+	}
+	if !checkSameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]interface{}{"ok": false, "error": "طلب مرفوض من مصدر خارجي (CSRF)"})
+		return false
+	}
+	if requireJSON && !isJSONContentType(r) {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]interface{}{"ok": false, "error": "Content-Type must be application/json"})
+		return false
+	}
+	return true
+}
+
+func (p *Portal) requireAdminPost(w http.ResponseWriter, r *http.Request, requireJSON bool) bool {
+	if !p.requireAdmin(w, r) {
+		return false
+	}
+	return p.requirePostSecurity(w, r, requireJSON)
 }
 
 func (l *adminLoginLimiter) isBlocked(ip string, now time.Time) bool {
@@ -62,12 +145,11 @@ func (l *adminLoginLimiter) isBlocked(ip string, now time.Time) bool {
 	return false
 }
 
-// recordFailure records a failed attempt and returns true only on the transition into lockout.
-func (l *adminLoginLimiter) recordFailure(ip string, now time.Time) bool {
+func (l *adminLoginLimiter) recordFailureLimit(ip string, now time.Time, maxAttempts int, window, lockout time.Duration) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.entries) > 256 {
-		cutoff := now.Add(-adminLoginWindow)
+		cutoff := now.Add(-window)
 		for k, e := range l.entries {
 			if (e.blockedUntil.IsZero() || !now.Before(e.blockedUntil)) &&
 				(len(e.fails) == 0 || e.fails[len(e.fails)-1].Before(cutoff)) {
@@ -83,7 +165,7 @@ func (l *adminLoginLimiter) recordFailure(ip string, now time.Time) bool {
 		ent = &loginAttemptEntry{}
 		l.entries[ip] = ent
 	}
-	cutoff := now.Add(-adminLoginWindow)
+	cutoff := now.Add(-window)
 	kept := ent.fails[:0]
 	for _, t := range ent.fails {
 		if t.After(cutoff) {
@@ -92,12 +174,17 @@ func (l *adminLoginLimiter) recordFailure(ip string, now time.Time) bool {
 	}
 	kept = append(kept, now)
 	ent.fails = kept
-	if len(kept) >= adminLoginMaxAttempts {
-		ent.blockedUntil = now.Add(adminLoginLockout)
+	if len(kept) >= maxAttempts {
+		ent.blockedUntil = now.Add(lockout)
 		ent.fails = nil
 		return true
 	}
 	return false
+}
+
+// recordFailure records a failed attempt and returns true only on the transition into lockout.
+func (l *adminLoginLimiter) recordFailure(ip string, now time.Time) bool {
+	return l.recordFailureLimit(ip, now, adminLoginMaxAttempts, adminLoginWindow, adminLoginLockout)
 }
 
 func (l *adminLoginLimiter) clear(ip string) {
@@ -735,7 +822,7 @@ func (p *Portal) handleAdminDHCPGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminDHCPConfig(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	if p.vaultURL == "" {
@@ -765,7 +852,7 @@ func (p *Portal) handleAdminDHCPConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminDHCPLease(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	if p.vaultURL == "" {
@@ -807,7 +894,7 @@ func (p *Portal) handleAdminDHCPLease(w http.ResponseWriter, r *http.Request) {
 // --- User Management Endpoints (v7.0 Calendar Expiry + Extend/Renew + Quota/Speed) ---
 
 func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
@@ -827,8 +914,19 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 		StartOnFirstLogin bool     `json:"start_on_first_login"`
 		ResetExpiry       bool     `json:"reset_expiry"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
+	if !isFinite(req.QuotaGB) || !isFinite(req.DownMbps) || !isFinite(req.UpMbps) ||
+		!isFinite(req.DurationDays) || !isFinite(req.DurationHours) ||
+		(req.UsedMB != nil && !isFinite(*req.UsedMB)) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "قيم رقمية غير صالحة (NaN/Infinity)"})
+		return
+	}
+	if req.QuotaGB > maxQuotaGB || (req.UsedMB != nil && *req.UsedMB > maxQuotaGB*1000) ||
+		math.Abs(req.DurationDays) > 36500 || math.Abs(req.DurationHours) > 876000 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "القيم الرقمية خارج الحدود المسموحة"})
 		return
 	}
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
@@ -1010,7 +1108,7 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminUserExtend(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
@@ -1020,8 +1118,12 @@ func (p *Portal) handleAdminUserExtend(w http.ResponseWriter, r *http.Request) {
 		AddHours   float64 `json:"add_hours"`
 		ResetUsage bool    `json:"reset_usage"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
+	if !isFinite(req.AddDays) || !isFinite(req.AddHours) || math.Abs(req.AddDays) > 36500 || math.Abs(req.AddHours) > 876000 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "عدد الأيام أو الساعات غير صالح"})
 		return
 	}
 	uname := strings.TrimSpace(req.Username)
@@ -1134,14 +1236,14 @@ func (p *Portal) handleAdminUserExtend(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminUserToggle(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
 		Username string `json:"username"`
 		Disabled *bool  `json:"disabled"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات غير صالحة"})
 		return
 	}
@@ -1202,15 +1304,19 @@ func (p *Portal) handleAdminUserToggle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminUserDelta(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
 		Username string  `json:"username"`
 		DeltaGB  float64 `json:"delta_gb"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
+	if !isFinite(req.DeltaGB) || math.Abs(req.DeltaGB) > maxQuotaGB {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "قيمة الجيجات غير صالحة أو خارج الحدود"})
 		return
 	}
 	upMap, dnMap := p.readAcctCounters()
@@ -1221,12 +1327,13 @@ func (p *Portal) handleAdminUserDelta(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "المستخدم غير موجود"})
 		return
 	}
-	deltaB := int64(math.Round(req.DeltaGB * float64(gbBytes)))
-	if int64(ust.QuotaBytes)+deltaB < 0 {
-		ust.QuotaBytes = 0
-	} else {
-		ust.QuotaBytes = uint64(int64(ust.QuotaBytes) + deltaB)
+	newQuota, validQ := safeAddQuotaBytes(ust.QuotaBytes, req.DeltaGB)
+	if !validQ {
+		p.mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "إجمالي الباقة بعد التعديل خارج الحدود المسموحة"})
+		return
 	}
+	ust.QuotaBytes = newQuota
 	newGB := math.Round((float64(ust.QuotaBytes)/float64(gbBytes))*1000) / 1000
 	if ucfg, exists := p.usersCfg[req.Username]; exists {
 		ucfg.QuotaGB = newGB
@@ -1258,14 +1365,17 @@ func (p *Portal) handleAdminUserDelta(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminUserReset(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
 		Username string `json:"username"`
 		All      bool   `json:"all"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
 
 	p.mu.Lock()
 	if req.All {
@@ -1298,13 +1408,16 @@ func (p *Portal) handleAdminUserReset(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
 		Username string `json:"username"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
 	req.Username = strings.TrimSpace(req.Username)
 	if req.Username == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "اسم المستخدم مطلوب"})
@@ -1354,14 +1467,17 @@ func (p *Portal) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
 		Username string `json:"username"`
 		IP       string `json:"ip"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
 
 	count := 0
 	upMap, dnMap := p.readAcctCounters()
@@ -1397,14 +1513,17 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminBypass(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
 		Action string `json:"action"` // add or del
 		MAC    string `json:"mac"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
 	mac := strings.ToUpper(strings.TrimSpace(req.MAC))
 	if _, err := net.ParseMAC(mac); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "صيغة MAC غير صحيحة (مثال: AA:BB:CC:DD:EE:FF)"})
@@ -1460,7 +1579,7 @@ func (p *Portal) handleAdminBypass(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminDeviceName(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
@@ -1469,7 +1588,7 @@ func (p *Portal) handleAdminDeviceName(w http.ResponseWriter, r *http.Request) {
 		Name   string `json:"name"`
 		Delete bool   `json:"delete"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
 		return
 	}
@@ -1507,7 +1626,7 @@ func (p *Portal) handleAdminDeviceName(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminVPNSettings(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
@@ -1515,7 +1634,7 @@ func (p *Portal) handleAdminVPNSettings(w http.ResponseWriter, r *http.Request) 
 		AllowHTTPHost bool     `json:"allow_http_host"`
 		ResetDefault  bool     `json:"reset_default"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
 		return
 	}
@@ -1544,14 +1663,14 @@ func (p *Portal) handleAdminVPNSettings(w http.ResponseWriter, r *http.Request) 
 }
 
 func (p *Portal) handleAdminMTImport(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
 		Source  string `json:"source"`
 		Content string `json:"content"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, maxMTImportJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
 		return
 	}
@@ -1617,7 +1736,7 @@ func (p *Portal) handleAdminMTImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminMTSync(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	p.mu.Lock()
@@ -1648,11 +1767,7 @@ func (p *Portal) handleAdminMTSync(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminVaultHeal(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) {
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !p.requireAdminPost(w, r, false) {
 		return
 	}
 	msg, err := p.vaultHeal()
@@ -1679,11 +1794,7 @@ func (p *Portal) handleAdminMTDownload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminForcePin(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) {
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	if !p.requireAdminPost(w, r, false) {
 		return
 	}
 	if !p.isTelegramEnabled() {
@@ -1698,14 +1809,17 @@ func (p *Portal) handleAdminForcePin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminTelegramTest(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
 		TelegramToken  string `json:"telegram_token"`
 		TelegramChatID string `json:"telegram_chat_id"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
 
 	tok := strings.TrimSpace(req.TelegramToken)
 	cidRaw := strings.TrimSpace(req.TelegramChatID)
@@ -1737,7 +1851,7 @@ func (p *Portal) handleAdminTelegramTest(w http.ResponseWriter, r *http.Request)
 }
 
 func (p *Portal) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
@@ -1754,7 +1868,7 @@ func (p *Portal) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		TelegramChatID      *string `json:"telegram_chat_id"`
 		ClearTelegram       bool    `json:"clear_telegram"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
 		return
 	}
@@ -1790,7 +1904,7 @@ func (p *Portal) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 
 	curAdminTok := ""
 	if c, err := r.Cookie(adminCookieName); err == nil {
-		curAdminTok = c.Value
+		curAdminTok = strings.TrimSpace(c.Value)
 	}
 
 	p.mu.Lock()
@@ -1802,9 +1916,7 @@ func (p *Portal) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		if bs == "" {
 			bs = "HOME WI-FI"
 		}
-		if len(bs) > 42 {
-			bs = bs[:42]
-		}
+		bs = truncateRunes(bs, 42)
 		p.cfg.BrandSubtitle = bs
 		setBrandSubtitle(bs)
 	}
@@ -1955,11 +2067,14 @@ func (p *Portal) handleAdminConfigInspect(w http.ResponseWriter, r *http.Request
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "items": items})
 
 	case http.MethodPost:
+		if !p.requirePostSecurity(w, r, true) {
+			return
+		}
 		var req struct {
 			Key string `json:"key"`
 			Val string `json:"val"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
 			return
 		}
@@ -2182,7 +2297,7 @@ func (p *Portal) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminEventsAction(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
@@ -2190,7 +2305,7 @@ func (p *Portal) handleAdminEventsAction(w http.ResponseWriter, r *http.Request)
 		Enabled     bool   `json:"enabled"`
 		IntervalMin int    `json:"interval_min"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات غير صالحة"})
 		return
 	}
@@ -2275,6 +2390,9 @@ func (p *Portal) handleAdminRouterLEDs(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case http.MethodPost:
+		if !p.requirePostSecurity(w, r, false) {
+			return
+		}
 		vfOn, vfActive, vfTotal := p.readLocalVFLedStatus()
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"ok":              "التحكم في لمبات فودافون يتم عبر الزرار الفعلي فقط (قراءة حية فقط)، ولمبات WE محمية بدون لمس الـ GPIO.",
@@ -2321,6 +2439,9 @@ func (p *Portal) handleAdminRouterCreds(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, resp)
 
 	case http.MethodPost:
+		if !p.requirePostSecurity(w, r, true) {
+			return
+		}
 		var req struct {
 			Scope   string `json:"scope"` // "vf_auth" | "we_web" | "we_telnet" | "portal_admin"
 			Row     int    `json:"row"`
@@ -2331,7 +2452,7 @@ func (p *Portal) handleAdminRouterCreds(w http.ResponseWriter, r *http.Request) 
 			OldPass string `json:"old_pass"`
 			Enable  *bool  `json:"enable"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
 			return
 		}
@@ -2344,9 +2465,14 @@ func (p *Portal) handleAdminRouterCreds(w http.ResponseWriter, r *http.Request) 
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "أدخل اسم المستخدم أو كلمة المرور الجديدة للأدمن"})
 				return
 			}
+			if len(req.NewUser) > 64 || len(req.NewPass) > 64 ||
+				strings.ContainsAny(req.NewUser, "\r\n\x00") || strings.ContainsAny(req.NewPass, "\r\n\x00") {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات الأدمن طويلة جداً أو تحتوي على محارف تحكم غير مسموحة"})
+				return
+			}
 			curTok := ""
 			if c, err := r.Cookie(adminCookieName); err == nil {
-				curTok = c.Value
+				curTok = strings.TrimSpace(c.Value)
 			}
 			p.mu.Lock()
 			if req.NewUser != "" {
@@ -2502,6 +2628,9 @@ func (p *Portal) handleAdminRouterAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodPost {
+		if !p.requirePostSecurity(w, r, true) {
+			return
+		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -2530,7 +2659,7 @@ func (p *Portal) handleAdminRouterAuth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminRouterPSKCache(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	var req struct {
@@ -2538,7 +2667,7 @@ func (p *Portal) handleAdminRouterPSKCache(w http.ResponseWriter, r *http.Reques
 		PSKRow int    `json:"psk_row"`
 		Pass   string `json:"pass"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات غير صالحة"})
 		return
 	}
@@ -2615,10 +2744,10 @@ func isCriticalVFTable(tbl string) bool {
 }
 
 func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -2697,6 +2826,13 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				})
 				return
 			}
+			p.logEvent("vf", "router", "error",
+				fmt.Sprintf("فشل %s بورت %s محلياً على فودافون", stWord, meta.IFName),
+				fmt.Sprintf("%v | %s", cmdErr, strings.TrimSpace(out)))
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error": fmt.Sprintf("فشل تطبيق أمر البورت محلياً على فودافون: %v", cmdErr),
+			})
+			return
 
 		case "db_batch":
 			if len(meta.Updates) == 0 || len(meta.Updates) > 40 {
@@ -2770,6 +2906,13 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				})
 				return
 			}
+			p.logEvent("vf", "router", "error",
+				"فشل تطبيق تعديلات فودافون محلياً (تم إيقاف المتابعة لمنع التكرار)",
+				fmt.Sprintf("%v | %s", lastErr, strings.Join(parts, " | ")))
+			writeJSON(w, http.StatusBadGateway, map[string]string{
+				"error": fmt.Sprintf("فشل تطبيق الإعداد محلياً على فودافون (لم يتم إعادة التنفيذ عبر Telnet لمنع التكرار): %v", lastErr),
+			})
+			return
 		}
 	}
 
@@ -2874,7 +3017,7 @@ func (p *Portal) handleAdminRouterDB(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminRouterBackup(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	if p.vaultURL == "" {
@@ -2884,7 +3027,7 @@ func (p *Portal) handleAdminRouterBackup(w http.ResponseWriter, r *http.Request)
 	var req struct {
 		Target string `json:"target"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات غير صالحة"})
 		return
 	}
@@ -2958,7 +3101,7 @@ func (p *Portal) handleAdminRouterBackupDownload(w http.ResponseWriter, r *http.
 		return
 	}
 	name := strings.TrimSpace(r.URL.Query().Get("name"))
-	if name == "" || strings.Contains(name, "..") || strings.ContainsAny(name, `/\`) {
+	if name == "" || strings.Contains(name, "..") || strings.ContainsAny(name, `/\";`) || hasHeaderControlChar(name) {
 		http.Error(w, "invalid filename", http.StatusBadRequest)
 		return
 	}
@@ -2969,8 +3112,21 @@ func (p *Portal) handleAdminRouterBackupDownload(w http.ResponseWriter, r *http.
 	}
 	setNoCacheHeaders(w)
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	if cd := mime.FormatMediaType("attachment", map[string]string{"filename": name}); cd != "" {
+		w.Header().Set("Content-Disposition", cd)
+	} else {
+		w.Header().Set("Content-Disposition", "attachment")
+	}
 	_, _ = w.Write(data)
+}
+
+func hasHeaderControlChar(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // --- Hotspot User Portal Handlers ---
@@ -3050,6 +3206,16 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	now := time.Now()
+	if hotspotLoginLimiter.isBlocked(ip, now) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		renderLogin(w, "", "Too many failed login attempts. Please wait a couple of minutes.")
+		return
+	}
 	if err := r.ParseForm(); err != nil {
 		renderLogin(w, "", "Invalid login form data")
 		return
@@ -3069,12 +3235,15 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	p.mu.Lock()
 	ucfg, ok := p.usersCfg[uname]
-	if !ok || ucfg.Password != pass {
+	passOK := ok && constantTimeEqualStr(ucfg.Password, pass)
+	if !passOK {
 		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("محاولة دخول فاشلة للحساب: %s", uname), "IP: "+ip)
 		p.mu.Unlock()
+		hotspotLoginLimiter.recordFailureLimit(ip, now, hotspotLoginMaxFails, hotspotLoginWindow, hotspotLoginLockout)
 		renderLogin(w, uname, "Invalid username or password")
 		return
 	}
+	hotspotLoginLimiter.clear(ip)
 	if ucfg.Disabled {
 		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("منع دخول حساب معطّل: %s", uname), "IP: "+ip)
 		p.mu.Unlock()
@@ -3183,6 +3352,9 @@ func (p *Portal) buildStatusPayload(ip string) StatusPayload {
 	}
 	sess.LastSeen = time.Now()
 	ust := p.state.Users[sess.Username]
+	if ust == nil {
+		return StatusPayload{Active: false}
+	}
 	ucfg := p.usersCfg[sess.Username]
 
 	var rem uint64
@@ -3282,6 +3454,10 @@ func (p *Portal) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 func (p *Portal) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 	ip := clientIP(r)
+	if !p.hasMatchingSession(ip) {
+		writeJSON(w, http.StatusOK, StatusPayload{Active: false})
+		return
+	}
 	data := p.buildStatusPayload(ip)
 	writeJSON(w, http.StatusOK, data)
 }
@@ -3289,6 +3465,18 @@ func (p *Portal) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 	setNoCacheHeaders(w)
 	ip := clientIP(r)
+	if !p.hasMatchingSession(ip) {
+		clearHotspotHTTPCookie(w)
+		p.mu.Lock()
+		prev := p.logoutReceipts[ip]
+		p.mu.Unlock()
+		if prev != nil {
+			renderLogout(w, prev)
+			return
+		}
+		http.Redirect(w, r, "/login?nocookie=1", http.StatusFound)
+		return
+	}
 	kickAll := r.URL.Query().Get("all") == "1"
 
 	var rec *LogoutReceipt

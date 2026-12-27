@@ -17,14 +17,20 @@ var (
 	brandSubtitle = "HOME WI-FI"
 )
 
+func truncateRunes(s string, max int) string {
+	r := []rune(s)
+	if len(r) > max {
+		return string(r[:max])
+	}
+	return s
+}
+
 func setBrandSubtitle(s string) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		s = "HOME WI-FI"
 	}
-	if len(s) > 42 {
-		s = s[:42]
-	}
+	s = truncateRunes(s, 42)
 	brandMu.Lock()
 	brandSubtitle = s
 	brandMu.Unlock()

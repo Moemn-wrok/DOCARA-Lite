@@ -360,6 +360,9 @@ func (p *Portal) loadEventsFromVault() {
 }
 
 func (p *Portal) saveEventsToVault(force bool) error {
+	p.eventsSaveMu.Lock()
+	defer p.eventsSaveMu.Unlock()
+
 	p.mu.Lock()
 	if !force && !p.eventsDirty {
 		p.mu.Unlock()

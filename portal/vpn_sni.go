@@ -29,7 +29,7 @@ const (
 	upstreamUserTimeoutMs = 15000 // fail dead CGNAT/upstream writes in 15s
 	probeMaxBytes         = 24 * 1024
 	probeConnDeadline     = 6 * time.Second
-	probeMaxPerMinute     = 24
+	probeMaxPerMinute     = 10
 )
 
 type relayResult int
@@ -974,9 +974,6 @@ func (p *Portal) handleSNIConn(clientConn net.Conn) {
 	sess, ok := p.sessions[ip]
 	allowHTTP := p.cfg.VPNAllowHTTPHost
 	domains := p.vpnDomains
-	if ok && sess.VPNLock {
-		sess.LastSeen = time.Now()
-	}
 	p.mu.Unlock()
 
 	if !ok || !sess.VPNLock {
@@ -1011,10 +1008,18 @@ func (p *Portal) handleSNIConn(clientConn net.Conn) {
 		// TLS ClientHello
 		host, matched = matchAnySNIDomain(hosts, domains)
 		if !matched {
-			// Allow tightly capped (24KB / 6s) HTTPS connectivity validation so older Android Wi-Fi validates cleanly
-			if len(hosts) > 0 && isConnectivityProbeHost(hosts[0]) {
-				p.handleHTTPSConnectivityProbe(clientConn, ip, origIP, origPort, initialBytes)
-				return
+			// Allow tightly capped (24KB / 6s) HTTPS connectivity validation on port 443 only
+			// while the user still has remaining quota so older Android Wi-Fi validates cleanly.
+			if origPort == 443 && len(hosts) > 0 && isConnectivityProbeHost(hosts[0]) {
+				p.mu.Lock()
+				curSess, stillOK := p.sessions[ip]
+				ust := p.state.Users[sess.Username]
+				hasQuota := stillOK && curSess == sess && sess.VPNLock && ust != nil && ust.UsedBytes < ust.QuotaBytes
+				p.mu.Unlock()
+				if hasQuota {
+					p.handleHTTPSConnectivityProbe(clientConn, ip, origIP, origPort, initialBytes)
+					return
+				}
 			}
 			sess.BlockedCount.Add(1)
 			rstClose(clientConn)

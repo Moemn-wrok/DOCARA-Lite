@@ -1010,6 +1010,7 @@ func (p *Portal) telegramPollLoop() {
 	var activeTok string
 	var activeCID int64
 	bootCutoff := time.Now().Unix() - 15
+	skipUnsyncedBacklog := false
 
 	for {
 		tok, cid := p.getTelegramCreds()
@@ -1027,8 +1028,9 @@ func (p *Portal) telegramPollLoop() {
 			activeTok = tok
 			activeCID = cid
 			p.mu.Lock()
-			nowU, _ := p.nowUTCLocked()
+			nowU, synced := p.nowUTCLocked()
 			bootCutoff = nowU.Unix() - 5
+			skipUnsyncedBacklog = !synced && bootCutoff <= 1700000000
 			p.tgOffset = 0
 			p.mu.Unlock()
 		}
@@ -1059,6 +1061,16 @@ func (p *Portal) telegramPollLoop() {
 			select {
 			case <-p.tgReloadCh:
 			case <-time.After(5 * time.Second):
+			}
+			continue
+		}
+		if skipUnsyncedBacklog {
+			// Advance past pre-reboot queued commands when the router clock is still at 1970
+			skipUnsyncedBacklog = false
+			for _, upd := range tr.Result {
+				p.mu.Lock()
+				p.tgOffset = upd.UpdateID + 1
+				p.mu.Unlock()
 			}
 			continue
 		}
@@ -1188,12 +1200,9 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 		p.markConfigDirtyLocked(true)
 		p.mu.Unlock()
 		p.wakePingLoop()
-		_ = p.syncPinnedMessageNow(true)
+		p.triggerPinUpdate()
 		if en {
-			p.mu.Lock()
-			cur := p.pingStr
-			p.mu.Unlock()
-			_, _ = p.sendTelegramRaw("🏓 تم تشغيل بينج التليجرام بدقة عالية ✓ ("+cur+")", "")
+			_, _ = p.sendTelegramRaw("🏓 تم تشغيل بينج التليجرام بدقة عالية ✓ (سيظهر في التحديث التالي للمثبتة)", "")
 		} else {
 			_, _ = p.sendTelegramRaw("🏓 تم إيقاف قياس وإظهار البينج في رسائل التليجرام بالكامل ✓", "")
 		}
@@ -1240,7 +1249,7 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 		if len(parts) == 4 {
 			hours, err2 = strconv.ParseFloat(parts[3], 64)
 		}
-		if err1 != nil || err2 != nil {
+		if err1 != nil || err2 != nil || !isFinite(days) || !isFinite(hours) || math.Abs(days) > 36500 || math.Abs(hours) > 876000 {
 			p.mu.Unlock()
 			_, _ = p.sendTelegramRaw("Invalid days/hours number", "")
 			return
@@ -1361,45 +1370,52 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 			return
 		}
 		gb, err := strconv.ParseFloat(parts[2], 64)
-		if err != nil {
+		if err != nil || !isFinite(gb) || math.Abs(gb) > maxQuotaGB {
 			_, _ = p.sendTelegramRaw("Invalid GB number", "")
 			return
 		}
 		var newQuota uint64
+		var quotaOverflow bool
 		upMap, dnMap := p.readAcctCounters()
 		p.mu.Lock()
 		u, ok := p.state.Users[parts[1]]
 		if ok {
-			addB := int64(math.Round(gb * float64(gbBytes)))
-			if int64(u.QuotaBytes)+addB < 0 {
-				u.QuotaBytes = 0
+			nq, validQ := safeAddQuotaBytes(u.QuotaBytes, gb)
+			if !validQ {
+				quotaOverflow = true
 			} else {
-				u.QuotaBytes = uint64(int64(u.QuotaBytes) + addB)
+				u.QuotaBytes = nq
+				newQuota = u.QuotaBytes
 			}
-			newQuota = u.QuotaBytes
-			if ucfg, ex := p.usersCfg[parts[1]]; ex {
-				ucfg.QuotaGB = math.Round((float64(u.QuotaBytes)/float64(gbBytes))*1000) / 1000
-				p.usersCfg[parts[1]] = ucfg
-				p.markConfigDirtyLocked(false)
-			}
-			p.syncUserBudgetLocked(parts[1])
-			if u.UsedBytes >= u.QuotaBytes {
-				var kickIPs []string
-				for ip, s := range p.sessions {
-					if s.Username == parts[1] {
-						kickIPs = append(kickIPs, ip)
+			if !quotaOverflow {
+				if ucfg, ex := p.usersCfg[parts[1]]; ex {
+					ucfg.QuotaGB = math.Round((float64(u.QuotaBytes)/float64(gbBytes))*1000) / 1000
+					p.usersCfg[parts[1]] = ucfg
+					p.markConfigDirtyLocked(false)
+				}
+				p.syncUserBudgetLocked(parts[1])
+				if u.UsedBytes >= u.QuotaBytes {
+					var kickIPs []string
+					for ip, s := range p.sessions {
+						if s.Username == parts[1] {
+							kickIPs = append(kickIPs, ip)
+						}
+					}
+					for _, ip := range kickIPs {
+						p.endSessionLocked(ip, "traffic limit reached", true, upMap, dnMap)
 					}
 				}
-				for _, ip := range kickIPs {
-					p.endSessionLocked(ip, "traffic limit reached", true, upMap, dnMap)
-				}
+				p.logEventLocked("vf", "portal", "ok", fmt.Sprintf("تعديل باقة %s عبر تليجرام (%+.2f GB)", parts[1], gb), "")
+				p.markMTDirtyLocked(false, false)
+				p.markStateDirtyLocked(true)
 			}
-			p.logEventLocked("vf", "portal", "ok", fmt.Sprintf("تعديل باقة %s عبر تليجرام (%+.2f GB)", parts[1], gb), "")
-			p.markMTDirtyLocked(false, false)
-			p.markStateDirtyLocked(true)
 		}
 		p.mu.Unlock()
 		p.drainFW()
+		if quotaOverflow {
+			_, _ = p.sendTelegramRaw("Quota value out of safe bounds", "")
+			return
+		}
 		if !ok {
 			_, _ = p.sendTelegramRaw("User not found: "+parts[1], "")
 			return
@@ -1439,9 +1455,11 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 		count := 0
 		upMap, dnMap := p.readAcctCounters()
 		p.mu.Lock()
+		cookiesCleared := false
 		if _, ok := p.sessions[tgt]; ok {
 			if p.endSessionLocked(tgt, "telegram kick", true, upMap, dnMap) != nil {
 				count = 1
+				cookiesCleared = true
 			}
 		} else {
 			var ips []string
@@ -1454,7 +1472,9 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 				p.endSessionLocked(ip, "telegram kick", true, upMap, dnMap)
 				count++
 			}
+			before := len(p.state.Cookies)
 			p.eraseCookiesByUserLocked(tgt)
+			cookiesCleared = count > 0 || len(p.state.Cookies) < before
 		}
 		p.markStateDirtyLocked(true)
 		p.mu.Unlock()
@@ -1462,7 +1482,11 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 		if count > 0 {
 			p.triggerPinUpdate()
 		}
-		_, _ = p.sendTelegramRaw(fmt.Sprintf("Kicked %d device(s) for %s (cookies cleared)", count, tgt), "")
+		suffix := ""
+		if cookiesCleared {
+			suffix = " (cookies cleared)"
+		}
+		_, _ = p.sendTelegramRaw(fmt.Sprintf("Kicked %d device(s) for %s%s", count, tgt, suffix), "")
 	case "/vpnlock":
 		if len(parts) != 3 {
 			_, _ = p.sendTelegramRaw("Usage: /vpnlock <user> on|off", "")

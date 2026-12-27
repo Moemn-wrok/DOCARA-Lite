@@ -142,6 +142,7 @@ type Portal struct {
 	mu              sync.Mutex
 	fwMu            sync.Mutex
 	saveMu          sync.Mutex
+	eventsSaveMu    sync.Mutex
 	cfgPath         string
 	logPath         string
 	cfg             AppConfig
@@ -685,6 +686,7 @@ func main() {
 	}
 	if cfg.AdminPass == "" {
 		cfg.AdminPass = "admin123"
+		log.Printf("WARNING: admin_pass is empty in config.json; using insecure default password \"admin123\" — change it immediately from /admin")
 	}
 	if strings.TrimSpace(cfg.BrandSubtitle) == "" {
 		cfg.BrandSubtitle = "HOME WI-FI"

@@ -4,6 +4,7 @@
 [![Go Version](https://img.shields.io/badge/Go-1.22%2B%20(Zero%20Deps)-00ADD8.svg)](https://go.dev/)
 [![Architecture](https://img.shields.io/badge/Arch-ARMv5%20%7C%20ARMv7%20%7C%20ARM64%20%7C%20MIPS-green.svg)](#المواصفات-المطلوبة-والأداء)
 [![RAM Usage](https://img.shields.io/badge/RAM-13.5MB%20Portal%20%7C%209.5MB%20Vault-orange.svg)](#المواصفات-المطلوبة-والأداء)
+[![YouTube](https://img.shields.io/badge/YouTube-%40docara2026%20%E2%80%94%20%D8%B4%D8%B1%D9%88%D8%AD%D8%A7%D8%AA%20%D8%A7%D9%84%D9%81%D9%8A%D8%AF%D9%8A%D9%88-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/@docara2026)
 
 **نظام هوتسبوت (Captive Portal) وإدارة باقات وسرعات وتحكم شبكي كامل يعمل مباشرةً جوا راوتر البيت العادي (مثل ZTE H1601P V9 و WE ZTE F670L) عن طريق فلاشة USB — بدون كمبيوتر شغال وبدون ميكروتيك.**
 
@@ -12,8 +13,9 @@
 > **ملاحظة مهمة (Proof of Concept):** المشروع ده اتبنى في البداية للاستخدام الشخصي في البيت بمساعدة **Gemini Pro**، وهو مجرد **نموذج عملي أولي (Proof of Concept)** — أكيد فيه أخطاء وحاجات محتاجة تحسين، ومنشور مفتوح المصدر عشان أي مهندس شبكات أو مطور **Embedded Linux / Go** يقدر يتبناه ويكمّل عليه ويحوّله لسوفتوير مستقر يشتغل على أغلب راوترات البيوت في مصر.
 
 ### 🎥 فيديوهات شرح وتجربة البورتال عملياً
-* 🎬 [فيديو شرح البورتال والتجربة العملية (الجزء الأول)](https://www.facebook.com/share/v/1AYiNiTwxd/)
-* 🎬 [فيديو شرح لوحة التحكم والمميزات (الجزء الثاني)](https://www.facebook.com/share/v/1E1pEYxgSo/)
+> تُنشر على القناة الرسمية شروحات الفيديو الكاملة لخطوات **التثبيت من الصفر**، وإعداد **الوضع المزدوج (راوترين: Portal + Vault)**، و**التحديثات الهوائية (OTA)** خطوة بخطوة.
+
+* 📺 [قناة DOCARA الرسمية على يوتيوب (@docara2026) — شروحات التثبيت والاستخدام والتحديثات](https://www.youtube.com/@docara2026)
 
 ---
 

@@ -9,3 +9,7 @@ package main
 import "net"
 
 func applyFastTCPDeadPeerOpts(_ *net.TCPConn, _ int) {}
+
+func raiseNofileLimit(_ uint64) uint64 {
+	return 1024
+}

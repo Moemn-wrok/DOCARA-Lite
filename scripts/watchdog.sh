@@ -141,6 +141,12 @@ WAIT_CNT=0
 while true; do
   [ -r /userconfig/docara.env ] && . /userconfig/docara.env
   [ -r /userconfig/vf_creds.env ] && . /userconfig/vf_creds.env
+  if [ -f "$LOG" ]; then
+    LOG_BYTES=$(wc -c < "$LOG" 2>/dev/null | awk '{print $1+0}')
+    if [ "${LOG_BYTES:-0}" -gt 102400 ]; then
+      awk '{a[NR%100]=$0} END{s=NR-99; if(s<1)s=1; for(i=s;i<=NR;i++) print a[i%100]}' "$LOG" > "${LOG}.tmp" && mv "${LOG}.tmp" "$LOG"
+    fi
+  fi
   ensure_usb_and_vault
 
   if [ -z "$VF_PASS" ]; then

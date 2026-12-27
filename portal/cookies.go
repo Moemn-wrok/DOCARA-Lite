@@ -52,7 +52,10 @@ func computeCookieExpiry(now time.Time, prev time.Time) time.Time {
 
 func newHotspotToken() string {
 	b := make([]byte, 20)
-	_, _ = rand.Read(b)
+	if _, err := rand.Read(b); err != nil {
+		log.Printf("crypto/rand.Read failed generating hotspot token: %v", err)
+		return ""
+	}
 	return hex.EncodeToString(b)
 }
 
@@ -88,6 +91,9 @@ func (p *Portal) grantCookieLocked(uname, mac, devName string) string {
 		if old.Username == uname && old.Token != "" {
 			tok = old.Token
 		}
+	}
+	if tok == "" {
+		return ""
 	}
 	p.state.Cookies[m] = &HotspotCookie{
 		Token:      tok,

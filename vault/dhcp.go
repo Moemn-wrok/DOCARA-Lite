@@ -763,6 +763,7 @@ func (d *DHCPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req DHCPConfig
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid json"})
 		return
@@ -816,6 +817,7 @@ func (d *DHCPServer) handleLease(w http.ResponseWriter, r *http.Request) {
 		IP       string `json:"ip"`
 		Hostname string `json:"hostname"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid json"})
 		return

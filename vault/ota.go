@@ -510,7 +510,11 @@ func (v *Vault) handleOTAClear(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Target string `json:"target"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
+		return
+	}
 
 	v.mu.Lock()
 	appsDir, _, err := v.getUSBAppsDirLocked(false)
@@ -540,7 +544,7 @@ func (v *Vault) handleOTAClear(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "message": "تم مسح الملفات المجهّزة بنجاح"})
 }
 
-func (v *Vault) launchDetachedOTAScript(appsDir string, doPortal, doVault, doWatchdog, isRollback bool) error {
+func (v *Vault) launchDetachedOTAScript(appsDir string, doPortal, doVault, doWatchdog, isRollback bool) (*exec.Cmd, error) {
 	b2i := func(b bool) string {
 		if b {
 			return "1"
@@ -722,7 +726,7 @@ fi
 		fsckPath, fallbackTokenLine, httpPort, tftpPort)
 
 	if err := os.WriteFile(otaScriptPath, []byte(script), 0700); err != nil {
-		return fmt.Errorf("تعذر إنشاء سكريبت التحديث: %v", err)
+		return nil, fmt.Errorf("تعذر إنشاء سكريبت التحديث: %v", err)
 	}
 	cmd := exec.Command("/bin/sh", otaScriptPath)
 	cmd.Stdin = nil
@@ -730,11 +734,29 @@ fi
 	cmd.Stderr = nil
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("تعذر تشغيل سكريبت التحديث المعزول: %v", err)
+		return nil, fmt.Errorf("تعذر تشغيل سكريبت التحديث المعزول: %v", err)
 	}
 	log.Printf("Launched detached OTA updater PID=%d (portal=%v vault=%v watchdog=%v rollback=%v)",
 		cmd.Process.Pid, doPortal, doVault, doWatchdog, isRollback)
-	return nil
+	return cmd, nil
+}
+
+func unlockOTAAfterCmd(cmd *exec.Cmd) {
+	var once sync.Once
+	unlock := func() { once.Do(func() { otaApplyMu.Unlock() }) }
+	if cmd == nil {
+		unlock()
+		return
+	}
+	go func() {
+		_ = cmd.Wait()
+		unlock()
+	}()
+	// Fallback safety unlock so a hung shell child cannot deadlock OTA permanently
+	go func() {
+		time.Sleep(150 * time.Second)
+		unlock()
+	}()
 }
 
 func (v *Vault) handleOTAApply(w http.ResponseWriter, r *http.Request) {
@@ -746,17 +768,17 @@ func (v *Vault) handleOTAApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "توجد عملية تحديث جارية بالفعل — انتظر بضع ثوانٍ"})
 		return
 	}
-	defer func() {
-		go func() {
-			time.Sleep(8 * time.Second)
-			otaApplyMu.Unlock()
-		}()
-	}()
+	var launchedCmd *exec.Cmd
+	defer func() { unlockOTAAfterCmd(launchedCmd) }()
 
 	var req struct {
 		Targets []string `json:"targets"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
+		return
+	}
 
 	v.mu.Lock()
 	appsDir, _, err := v.getUSBAppsDirLocked(true)
@@ -796,7 +818,11 @@ func (v *Vault) handleOTAApply(w http.ResponseWriter, r *http.Request) {
 
 	if want["portal"] {
 		p := filepath.Join(stageDir, "docara_portal")
-		st, _ := os.Stat(p)
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "ملف docara_portal المجهّز غير موجود"})
+			return
+		}
 		if err := validateELFForArch(p, "portal", st.Size()); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
@@ -804,7 +830,11 @@ func (v *Vault) handleOTAApply(w http.ResponseWriter, r *http.Request) {
 	}
 	if want["vault"] {
 		p := filepath.Join(stageDir, "docara_vault")
-		st, _ := os.Stat(p)
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "ملف docara_vault المجهّز غير موجود"})
+			return
+		}
 		if err := validateELFForArch(p, "vault", st.Size()); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
@@ -818,10 +848,12 @@ func (v *Vault) handleOTAApply(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := v.launchDetachedOTAScript(appsDir, want["portal"], want["vault"], want["watchdog"], false); err != nil {
+	cmd, err := v.launchDetachedOTAScript(appsDir, want["portal"], want["vault"], want["watchdog"], false)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
 	}
+	launchedCmd = cmd
 
 	var applying []string
 	for _, t := range []string{"portal", "vault", "watchdog"} {
@@ -848,17 +880,17 @@ func (v *Vault) handleOTARollback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "error": "توجد عملية تحديث جارية بالفعل — انتظر بضع ثوانٍ"})
 		return
 	}
-	defer func() {
-		go func() {
-			time.Sleep(8 * time.Second)
-			otaApplyMu.Unlock()
-		}()
-	}()
+	var launchedCmd *exec.Cmd
+	defer func() { unlockOTAAfterCmd(launchedCmd) }()
 
 	var req struct {
 		Targets []string `json:"targets"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
+		return
+	}
 
 	v.mu.Lock()
 	appsDir, _, err := v.getUSBAppsDirLocked(true)
@@ -898,10 +930,12 @@ func (v *Vault) handleOTARollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := v.launchDetachedOTAScript(appsDir, want["portal"], want["vault"], want["watchdog"], true); err != nil {
+	cmd, err := v.launchDetachedOTAScript(appsDir, want["portal"], want["vault"], want["watchdog"], true)
+	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
 	}
+	launchedCmd = cmd
 
 	var applying []string
 	for _, t := range []string{"portal", "vault", "watchdog"} {

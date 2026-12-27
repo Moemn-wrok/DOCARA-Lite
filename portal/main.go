@@ -142,6 +142,7 @@ type Portal struct {
 	mu              sync.Mutex
 	fwMu            sync.Mutex
 	saveMu          sync.Mutex
+	eventsSaveMu    sync.Mutex
 	cfgPath         string
 	logPath         string
 	cfg             AppConfig
@@ -215,10 +216,12 @@ type Portal struct {
 	events       []EventEntry
 	nextEventID  int64
 	eventsDirty  bool
-	vfAPBands    map[string]string
-	vfSSIDNames  []string
-	weSSIDNames  []string
-	wifiClients  map[string]WiFiClientSnap // key: "vf|MAC" or "we|MAC"
+	vfAPBands       map[string]string
+	vfSSIDNames     []string
+	weSSIDNames     []string
+	ssidCache       map[string]PendingSSIDEntry
+	ssidCacheLoaded bool
+	wifiClients     map[string]WiFiClientSnap // key: "vf|MAC" or "we|MAC"
 	wifiByMAC    map[string]WiFiClientSnap // key: MAC
 	activeTelnet map[string]bool           // key: "ip:port"
 }
@@ -464,6 +467,90 @@ func (p *Portal) readLocalVFLedOn() bool {
 	return on
 }
 
+// rotatingLogWriter keeps logs bounded (maxBytes active file + one .1 backup) in tmpfs.
+// Writes remain safe on rotation errors (falling back to existing fd or os.Stderr).
+type rotatingLogWriter struct {
+	mu       sync.Mutex
+	path     string
+	maxBytes int64
+	f        *os.File
+	size     int64
+}
+
+func newRotatingLogWriter(path string, maxBytes int64) (*rotatingLogWriter, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0777); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil, err
+	}
+	var sz int64
+	if info, serr := f.Stat(); serr == nil {
+		sz = info.Size()
+	}
+	return &rotatingLogWriter{
+		path:     path,
+		maxBytes: maxBytes,
+		f:        f,
+		size:     sz,
+	}, nil
+}
+
+func (w *rotatingLogWriter) rotateLocked() {
+	bak := w.path + ".1"
+	if w.f != nil {
+		_ = w.f.Close()
+		w.f = nil
+	}
+	_ = os.Remove(bak)
+	_ = os.Rename(w.path, bak)
+	f, err := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		// Reopen append as fallback; if that also fails, Write falls back to os.Stderr.
+		if rf, rerr := os.OpenFile(w.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); rerr == nil {
+			w.f = rf
+			if info, serr := rf.Stat(); serr == nil {
+				w.size = info.Size()
+			}
+		}
+		return
+	}
+	w.f = f
+	w.size = 0
+}
+
+func (w *rotatingLogWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.maxBytes > 0 && w.size+int64(len(p)) > w.maxBytes {
+		w.rotateLocked()
+	}
+	if w.f == nil {
+		return os.Stderr.Write(p)
+	}
+	n, err := w.f.Write(p)
+	if n > 0 {
+		w.size += int64(n)
+	}
+	if err != nil {
+		_, _ = os.Stderr.Write(p)
+		return len(p), nil
+	}
+	return n, nil
+}
+
+func (w *rotatingLogWriter) Close() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.f == nil {
+		return nil
+	}
+	err := w.f.Close()
+	w.f = nil
+	return err
+}
+
 func main() {
 	debug.SetGCPercent(25)
 	debug.SetMemoryLimit(48 << 20)
@@ -511,6 +598,24 @@ func main() {
 	}
 
 	signal.Ignore(syscall.SIGHUP)
+
+	// Enable bounded self-rotating logging (256 KB + one .1 backup = 512 KB cap) when running detached/redirected.
+	if *logPath != "" {
+		if st, serr := os.Stderr.Stat(); serr == nil && st.Mode().IsRegular() {
+			if rw, rerr := newRotatingLogWriter(*logPath, maxLogBytes); rerr == nil {
+				log.SetOutput(rw)
+				defer func() {
+					log.SetOutput(os.Stderr)
+					_ = rw.Close()
+				}()
+			}
+		}
+	}
+
+	softFD := raiseNofileLimit(4096)
+	effectiveMaxTotalTunnels = computeEffectiveMaxTunnels(softFD)
+	log.Printf("FD limit guard: RLIMIT_NOFILE soft=%d -> effectiveMaxTotalTunnels=%d (cap=%d)",
+		softFD, effectiveMaxTotalTunnels, maxTotalTunnels)
 
 	raw, err := os.ReadFile(*cfgPath)
 	if err != nil {
@@ -583,6 +688,7 @@ func main() {
 	}
 	if cfg.AdminPass == "" {
 		cfg.AdminPass = "admin123"
+		log.Printf("WARNING: admin_pass is empty in config.json; using insecure default password \"admin123\" — change it immediately from /admin")
 	}
 	if strings.TrimSpace(cfg.BrandSubtitle) == "" {
 		cfg.BrandSubtitle = "HOME WI-FI"
@@ -648,12 +754,21 @@ func main() {
 		activeTelnet:   make(map[string]bool),
 	}
 
+	seenStartupUsers := make(map[string]string, len(cfg.Users))
 	for i := range cfg.Users {
 		if cfg.Users[i].SharedUsers <= 0 {
 			cfg.Users[i].SharedUsers = 1
 		}
-		p.usersCfg[cfg.Users[i].Username] = cfg.Users[i]
-		p.getUserMarkLocked(cfg.Users[i].Username)
+		uname := strings.TrimSpace(cfg.Users[i].Username)
+		cfg.Users[i].Username = uname
+		low := strings.ToLower(uname)
+		if prev, dup := seenStartupUsers[low]; dup {
+			log.Printf("WARNING: config.json contains duplicate username (case-insensitive): %q collides with %q", uname, prev)
+		} else {
+			seenStartupUsers[low] = uname
+		}
+		p.usersCfg[uname] = cfg.Users[i]
+		p.getUserMarkLocked(uname)
 	}
 	p.cfg.Users = cfg.Users
 
@@ -1163,18 +1278,22 @@ func (p *Portal) importMikrotikLocked(mp *mtParsed, upMap, dnMap map[string]uint
 	seen := make(map[string]bool)
 	addedNew := 0
 	for _, e := range mp.Entries {
-		if !seen[e.Username] {
-			order = append(order, e.Username)
-			seen[e.Username] = true
+		uname := strings.TrimSpace(e.Username)
+		if existingKey, found := p.findUserKeyCILocked(uname); found {
+			uname = existingKey
+		}
+		if !seen[uname] {
+			order = append(order, uname)
+			seen[uname] = true
 		}
 		quota := e.Used + e.Rem
-		if ust, ok := p.state.Users[e.Username]; ok {
+		if ust, ok := p.state.Users[uname]; ok {
 			ust.UsedBytes = e.Used
 			ust.UsedDnBytes = e.Used
 			ust.UsedUpBytes = 0
 			ust.QuotaBytes = quota
 		} else {
-			p.state.Users[e.Username] = &UserState{
+			p.state.Users[uname] = &UserState{
 				UsedBytes:   e.Used,
 				UsedDnBytes: e.Used,
 				UsedUpBytes: 0,
@@ -1182,21 +1301,21 @@ func (p *Portal) importMikrotikLocked(mp *mtParsed, upMap, dnMap map[string]uint
 			}
 		}
 		quotaGB := math.Round((float64(quota)/float64(gbBytes))*1000) / 1000
-		if ucfg, ok := p.usersCfg[e.Username]; ok {
+		if ucfg, ok := p.usersCfg[uname]; ok {
 			ucfg.QuotaGB = quotaGB
-			p.usersCfg[e.Username] = ucfg
+			p.usersCfg[uname] = ucfg
 		} else {
-			p.usersCfg[e.Username] = UserConfig{
-				Username:    e.Username,
-				Password:    e.Username + "123",
+			p.usersCfg[uname] = UserConfig{
+				Username:    uname,
+				Password:    uname + "123",
 				QuotaGB:     quotaGB,
 				SharedUsers: 5,
-				VPNLock:     strings.HasSuffix(e.Username, "2"),
+				VPNLock:     strings.HasSuffix(uname, "2"),
 			}
-			p.getUserMarkLocked(e.Username)
+			p.getUserMarkLocked(uname)
 			addedNew++
 		}
-		p.syncUserBudgetLocked(e.Username)
+		p.syncUserBudgetLocked(uname)
 	}
 	for _, oldName := range p.state.UserOrder {
 		if !seen[oldName] {

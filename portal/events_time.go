@@ -5,10 +5,12 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"html"
+	"io"
 	"log"
 	"math"
 	"net"
@@ -359,6 +361,9 @@ func (p *Portal) loadEventsFromVault() {
 }
 
 func (p *Portal) saveEventsToVault(force bool) error {
+	p.eventsSaveMu.Lock()
+	defer p.eventsSaveMu.Unlock()
+
 	p.mu.Lock()
 	if !force && !p.eventsDirty {
 		p.mu.Unlock()
@@ -575,15 +580,234 @@ func (p *Portal) readLocalVFAuthInfo() ([]map[string]interface{}, map[string]int
 
 // --- Dual-Router Wi-Fi Signal (RSSI/SNR/Band) & Telnet Activity Monitor ---
 
-func (p *Portal) readLocalVFWiFiClients() ([]WiFiClientSnap, []string) {
-	if p.dryRun {
-		return nil, nil
+func resolveESSID(dbVal, iwVal string) string {
+	d := strings.TrimSpace(dbVal)
+	if d != "" && !isStarsOnly(d) {
+		return d
 	}
+	return strings.TrimSpace(iwVal)
+}
+
+func computeSSIDMismatch(dbVal, iwVal, resolved string) (liveESSID string, pendingReboot bool) {
+	d := strings.TrimSpace(dbVal)
+	live := strings.TrimSpace(iwVal)
+	if live != "" && d != "" && !isStarsOnly(d) && resolved != live {
+		return live, true
+	}
+	return live, false
+}
+
+func pickBetterWiFiClient(prev, cand WiFiClientSnap, exists bool) bool {
+	if !exists {
+		return true
+	}
+	if cand.RSSI == 0 && prev.RSSI != 0 {
+		return false
+	}
+	if prev.RSSI == 0 && cand.RSSI != 0 {
+		return true
+	}
+	return cand.RSSI > prev.RSSI
+}
+
+type PendingSSIDEntry struct {
+	ESSID       string `json:"essid"`
+	LiveAtApply string `json:"live_at_apply,omitempty"`
+	UpdatedAt   int64  `json:"updated_at"`
+}
+
+func pendingSSIDKey(target string, row int) string {
+	return fmt.Sprintf("%s:%d", strings.ToLower(strings.TrimSpace(target)), row)
+}
+
+func reconcileESSID(dbVal, iwVal string, entry PendingSSIDEntry, hasEntry bool) (essid, liveESSID string, pendingReboot, clearCache bool) {
+	d := strings.TrimSpace(dbVal)
+	live := strings.TrimSpace(iwVal)
+	if d != "" && !isStarsOnly(d) {
+		return d, live, (live != "" && d != live), hasEntry
+	}
+	if hasEntry {
+		want := strings.TrimSpace(entry.ESSID)
+		if want != "" && !isStarsOnly(want) {
+			if live != "" && live == want {
+				return live, live, false, true
+			}
+			if entry.LiveAtApply != "" && live != "" && live != entry.LiveAtApply {
+				return live, live, false, true
+			}
+			return want, live, (live != "" && want != live), false
+		}
+		return live, live, false, true
+	}
+	return live, live, false, false
+}
+
+func (p *Portal) vaultSSIDCachePost(payload map[string]interface{}) {
+	if p.vaultURL == "" {
+		return
+	}
+	cli := p.probeClient
+	if cli == nil {
+		cli = p.vaultClient
+	}
+	if cli == nil {
+		return
+	}
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	req, err := http.NewRequest(http.MethodPost, p.vaultURL+"/router/ssid_cache", bytes.NewReader(b))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	p.setVaultAuth(req)
+	resp, err := cli.Do(req)
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+}
+
+func (p *Portal) ensureVFSSIDCacheLoaded() {
+	if p.vaultURL == "" {
+		return
+	}
+	p.mu.Lock()
+	loaded := p.ssidCacheLoaded
+	p.mu.Unlock()
+	if loaded {
+		return
+	}
+	cli := p.probeClient
+	if cli == nil {
+		cli = p.vaultClient
+	}
+	if cli == nil {
+		return
+	}
+	req, err := http.NewRequest(http.MethodGet, p.vaultURL+"/router/ssid_cache", nil)
+	if err != nil {
+		return
+	}
+	p.setVaultAuth(req)
+	respHTTP, err := cli.Do(req)
+	if err != nil {
+		return
+	}
+	defer func() { _ = respHTTP.Body.Close() }()
+	if respHTTP.StatusCode != http.StatusOK {
+		return
+	}
+	var resp struct {
+		OK    bool                        `json:"ok"`
+		Cache map[string]PendingSSIDEntry `json:"cache"`
+	}
+	if err := json.NewDecoder(io.LimitReader(respHTTP.Body, 256<<10)).Decode(&resp); err != nil || !resp.OK {
+		return
+	}
+	p.mu.Lock()
+	if p.ssidCache == nil {
+		p.ssidCache = make(map[string]PendingSSIDEntry)
+	}
+	for k, v := range resp.Cache {
+		if _, exists := p.ssidCache[k]; !exists {
+			p.ssidCache[k] = v
+		}
+	}
+	p.ssidCacheLoaded = true
+	p.mu.Unlock()
+}
+
+func (p *Portal) snapshotSSIDCache() map[string]PendingSSIDEntry {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.ssidCache) == 0 {
+		return nil
+	}
+	cp := make(map[string]PendingSSIDEntry, len(p.ssidCache))
+	for k, v := range p.ssidCache {
+		cp[k] = v
+	}
+	return cp
+}
+
+func (p *Portal) recordVFPendingSSID(row int, essid, liveAtApply string) {
+	e := strings.TrimSpace(essid)
+	live := strings.TrimSpace(liveAtApply)
+	if e == "" || isStarsOnly(e) {
+		return
+	}
+	if live != "" && live == e {
+		p.clearVFPendingSSID(row)
+		return
+	}
+	key := pendingSSIDKey("vf", row)
+	p.mu.Lock()
+	if p.ssidCache == nil {
+		p.ssidCache = make(map[string]PendingSSIDEntry)
+	}
+	p.ssidCache[key] = PendingSSIDEntry{
+		ESSID:       e,
+		LiveAtApply: live,
+		UpdatedAt:   time.Now().Unix(),
+	}
+	p.mu.Unlock()
+	p.vaultSSIDCachePost(map[string]interface{}{
+		"action":        "set",
+		"target":        "vf",
+		"row":           row,
+		"essid":         e,
+		"live_at_apply": live,
+	})
+}
+
+func (p *Portal) clearVFPendingSSID(row int) {
+	key := pendingSSIDKey("vf", row)
+	p.mu.Lock()
+	delete(p.ssidCache, key)
+	p.mu.Unlock()
+	p.vaultSSIDCachePost(map[string]interface{}{
+		"action": "delete",
+		"target": "vf",
+		"row":    row,
+	})
+}
+
+func captureLocalVFLiveESSIDByRow() map[int]string {
+	res := make(map[int]string)
+	iwOut, _ := runCmd("iwconfig")
+	iwMap := parseLocalIWESSIDs(iwOut)
+	cfgOut, err := runCmd("sendcmd", "1", "DB", "p", "WLANCfg")
+	if err != nil {
+		return res
+	}
+	for _, r := range parseLocalXMLRows(cfgOut) {
+		ifn := r.Fields["IfName"]
+		if ifn != "" {
+			if live, ok := iwMap[ifn]; ok {
+				res[r.No] = live
+			}
+		}
+	}
+	return res
+}
+
+func (p *Portal) readLocalVFWiFiClients() ([]WiFiClientSnap, []string, bool) {
+	if p.dryRun {
+		return nil, nil, false
+	}
+	p.ensureVFSSIDCacheLoaded()
+	ssidCache := p.snapshotSSIDCache()
+	var clearRows []int
+
 	iwOut, _ := runCmd("iwconfig")
 	iwESSIDs := parseLocalIWESSIDs(iwOut)
 
-	var ssidLabels []string
+	ssidLabels := make([]string, 0)
+	ssidsOK := false
 	if cfgOut, err := runCmd("sendcmd", "1", "DB", "p", "WLANCfg"); err == nil {
+		ssidsOK = true
 		bm := make(map[string]string)
 		for _, r := range parseLocalXMLRows(cfgOut) {
 			vn := r.Fields["ViewName"]
@@ -596,24 +820,26 @@ func (p *Portal) readLocalVFWiFiClients() ([]WiFiClientSnap, []string) {
 				band = "5GHz"
 			}
 			bm[vn] = band
-			if r.Fields["Enable"] == "1" {
-				name := iwESSIDs[ifn]
-				if name == "" && !isStarsOnly(r.Fields["ESSID"]) {
-					name = r.Fields["ESSID"]
-				}
-				if name != "" {
-					ssidLabels = append(ssidLabels, fmt.Sprintf("%s: %s", band, name))
-				}
+			entry, hasEntry := ssidCache[pendingSSIDKey("vf", r.No)]
+			name, _, _, clearCache := reconcileESSID(r.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+			if clearCache {
+				clearRows = append(clearRows, r.No)
+			}
+			if r.Fields["Enable"] == "1" && name != "" {
+				ssidLabels = append(ssidLabels, fmt.Sprintf("%s: %s", band, name))
 			}
 		}
 		p.mu.Lock()
 		p.vfAPBands = bm
 		p.mu.Unlock()
 	}
+	for _, row := range clearRows {
+		p.clearVFPendingSSID(row)
+	}
 
 	out, err := runCmd("sendcmd", "1", "DB", "p", "WLANAD")
 	if err != nil {
-		return nil, ssidLabels
+		return nil, ssidLabels, ssidsOK
 	}
 
 	p.mu.Lock()
@@ -661,26 +887,79 @@ func (p *Portal) readLocalVFWiFiClients() ([]WiFiClientSnap, []string) {
 			Beamforming: r.Fields["BeamForming"] == "1",
 		})
 	}
-	return list, ssidLabels
+	return list, ssidLabels, ssidsOK
 }
 
-func (p *Portal) readRemoteWEWiFiClients() ([]WiFiClientSnap, []string) {
+func (p *Portal) readRemoteWEWiFiClientsWithClient(cli *http.Client) ([]WiFiClientSnap, []string, bool) {
 	if p.vaultURL == "" {
-		return nil, nil
+		return nil, nil, false
 	}
-	data, code, err := p.vaultGet("/router/wifi_clients")
-	if err != nil || code != http.StatusOK {
-		return nil, nil
+	if cli == nil {
+		cli = p.vaultClient
+	}
+	req, err := http.NewRequest(http.MethodGet, p.vaultURL+"/router/wifi_clients", nil)
+	if err != nil {
+		return nil, nil, false
+	}
+	p.setVaultAuth(req)
+	respHTTP, err := cli.Do(req)
+	if err != nil {
+		return nil, nil, false
+	}
+	defer func() { _ = respHTTP.Body.Close() }()
+	if respHTTP.StatusCode != http.StatusOK {
+		return nil, nil, false
 	}
 	var resp struct {
 		OK      bool             `json:"ok"`
 		Clients []WiFiClientSnap `json:"clients"`
 		SSIDs   []string         `json:"ssids"`
+		SSIDsOK *bool            `json:"ssids_ok"`
 	}
-	if err := json.Unmarshal(data, &resp); err != nil || !resp.OK {
-		return nil, nil
+	if err := json.NewDecoder(io.LimitReader(respHTTP.Body, 4<<20)).Decode(&resp); err != nil {
+		return nil, nil, false
 	}
-	return resp.Clients, resp.SSIDs
+	ssidsOK := false
+	if resp.SSIDsOK != nil {
+		ssidsOK = *resp.SSIDsOK
+	} else if len(resp.SSIDs) > 0 {
+		ssidsOK = true
+	}
+	if !resp.OK && !ssidsOK {
+		return nil, nil, false
+	}
+	ssids := resp.SSIDs
+	if ssids == nil {
+		ssids = []string{}
+	}
+	return resp.Clients, ssids, ssidsOK
+}
+
+func (p *Portal) readRemoteWEWiFiClients() ([]WiFiClientSnap, []string, bool) {
+	return p.readRemoteWEWiFiClientsWithClient(p.vaultClient)
+}
+
+func (p *Portal) refreshSSIDsCache(target string) {
+	if target == "vf" {
+		if p.dryRun {
+			return
+		}
+		_, vfSSIDs, ok := p.readLocalVFWiFiClients()
+		if ok {
+			p.mu.Lock()
+			p.vfSSIDNames = vfSSIDs
+			p.mu.Unlock()
+		}
+		return
+	}
+	if target == "we" && p.vaultURL != "" {
+		_, weSSIDs, ok := p.readRemoteWEWiFiClientsWithClient(p.probeClient)
+		if ok {
+			p.mu.Lock()
+			p.weSSIDNames = weSSIDs
+			p.mu.Unlock()
+		}
+	}
 }
 
 func formatSignalLabel(rssi int) string {
@@ -801,8 +1080,8 @@ func (p *Portal) dualRouterMonitorLoop() {
 
 	initialized := false
 	for {
-		vfList, vfSSIDs := p.readLocalVFWiFiClients()
-		weList, weSSIDs := p.readRemoteWEWiFiClients()
+		vfList, vfSSIDs, vfSSIDsOK := p.readLocalVFWiFiClients()
+		weList, weSSIDs, weSSIDsOK := p.readRemoteWEWiFiClients()
 		p.scanVFTelnetSessions()
 
 		combined := make([]WiFiClientSnap, 0, len(vfList)+len(weList))
@@ -820,10 +1099,10 @@ func (p *Portal) dualRouterMonitorLoop() {
 		}
 
 		p.mu.Lock()
-		if len(vfSSIDs) > 0 {
+		if vfSSIDsOK {
 			p.vfSSIDNames = vfSSIDs
 		}
-		if len(weSSIDs) > 0 {
+		if weSSIDsOK {
 			p.weSSIDNames = weSSIDs
 		}
 		if p.wifiClients == nil {
@@ -839,7 +1118,8 @@ func (p *Portal) dualRouterMonitorLoop() {
 			c.DeviceName = p.resolveDeviceNameLocked(c.MAC, c.IP)
 			key := c.Router + "|" + c.MAC
 			nextMap[key] = c
-			if prev, exists := nextByMAC[c.MAC]; !exists || c.RSSI > prev.RSSI {
+			prev, exists := nextByMAC[c.MAC]
+			if pickBetterWiFiClient(prev, c, exists) {
 				nextByMAC[c.MAC] = c
 			}
 		}
@@ -1165,6 +1445,10 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		}
 	}
 
+	p.ensureVFSSIDCacheLoaded()
+	ssidCache := p.snapshotSSIDCache()
+	var clearRows []int
+
 	iwOut, _ := runCmd("iwconfig")
 	iwESSIDs := parseLocalIWESSIDs(iwOut)
 	pskCache := p.fetchPSKCacheFromVault()
@@ -1183,11 +1467,10 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		if !isPrimary && !en {
 			continue
 		}
-		essid := r.Fields["ESSID"]
-		if essid == "" || isStarsOnly(essid) {
-			if realName, ok := iwESSIDs[ifn]; ok && realName != "" {
-				essid = realName
-			}
+		entry, hasEntry := ssidCache[pendingSSIDKey("vf", r.No)]
+		essid, liveESSID, pendingReboot, clearCache := reconcileESSID(r.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+		if clearCache {
+			clearRows = append(clearRows, r.No)
 		}
 		pk := pskMap[vn]
 		pw := pk.pass
@@ -1211,21 +1494,26 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 			}
 		}
 		ssids = append(ssids, map[string]interface{}{
-			"row":           r.No,
-			"view_name":     vn,
-			"ifname":        ifn,
-			"alias":         r.Fields["Alias"],
-			"band":          band,
-			"enable":        en,
-			"essid":         essid,
-			"hidden":        r.Fields["ESSIDHideEnable"] == "1",
-			"max_users":     r.Fields["MaxUserNum"],
-			"vap_isolation": r.Fields["VapIsolationEnable"] == "1",
-			"force_wifi5":   r.Fields["ForceWiFi5"],
-			"psk_row":       pk.row,
-			"password":      pw,
-			"pass_masked":   masked,
+			"row":            r.No,
+			"view_name":      vn,
+			"ifname":         ifn,
+			"alias":          r.Fields["Alias"],
+			"band":           band,
+			"enable":         en,
+			"essid":          essid,
+			"live_essid":     liveESSID,
+			"pending_reboot": pendingReboot,
+			"hidden":         r.Fields["ESSIDHideEnable"] == "1",
+			"max_users":      r.Fields["MaxUserNum"],
+			"vap_isolation":  r.Fields["VapIsolationEnable"] == "1",
+			"force_wifi5":    r.Fields["ForceWiFi5"],
+			"psk_row":        pk.row,
+			"password":       pw,
+			"pass_masked":    masked,
 		})
+	}
+	for _, row := range clearRows {
+		p.clearVFPendingSSID(row)
 	}
 	res["ssids"] = ssids
 
@@ -1236,7 +1524,7 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		}
 	}
 
-	vfClients, _ := p.readLocalVFWiFiClients()
+	vfClients, _, _ := p.readLocalVFWiFiClients()
 	for i := range vfClients {
 		p.lookupAndCacheDeviceName(vfClients[i].MAC)
 	}

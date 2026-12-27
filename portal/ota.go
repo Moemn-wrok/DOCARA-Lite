@@ -68,6 +68,10 @@ func (p *Portal) handleAdminOTAUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	if !checkSameOrigin(r) {
+		writeJSON(w, http.StatusForbidden, map[string]interface{}{"ok": false, "error": "طلب غير مسموح من مصدر خارجي (CSRF)"})
+		return
+	}
 	if p.vaultURL == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "وحدة الخزنة (Vault) غير متصلة"})
 		return
@@ -131,7 +135,7 @@ func (p *Portal) handleAdminOTAUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) handleAdminOTAClear(w http.ResponseWriter, r *http.Request) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	if p.vaultURL == "" {
@@ -151,7 +155,7 @@ func (p *Portal) handleAdminOTAClear(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Portal) executeOTAAction(w http.ResponseWriter, r *http.Request, endpoint, actionLabel string) {
-	if !p.requireAdmin(w, r) || r.Method != http.MethodPost {
+	if !p.requireAdminPost(w, r, true) {
 		return
 	}
 	if p.vaultURL == "" {

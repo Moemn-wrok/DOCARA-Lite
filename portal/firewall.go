@@ -31,7 +31,7 @@ var defaultKnownDevices = map[string]string{}
 
 const (
 	dnBlockTTL         = 3 * time.Minute
-	maxLogBytes        = 512 * 1024
+	maxLogBytes        = 256 * 1024 // 256 KB active + one .1 backup = 512 KB hard cap
 	hostLookupCooldown = 2 * time.Minute
 )
 
@@ -721,7 +721,11 @@ func (p *Portal) drainFW() {
 			return
 		}
 		act := p.fwQueue[0]
+		p.fwQueue[0] = fwAction{}
 		p.fwQueue = p.fwQueue[1:]
+		if len(p.fwQueue) == 0 {
+			p.fwQueue = nil
+		}
 		snap := p.snapshotFWConfigLocked(act.kind == fwReapply)
 		p.mu.Unlock()
 
@@ -1072,27 +1076,37 @@ func sliceHas(list []string, val string) bool {
 	return false
 }
 
-func trimLogFileIfLarge(path string) {
-	if path == "" {
-		return
+// pruneStaleMaps runs periodically (every 10 minutes) to prevent RAM drift on long uptimes.
+func (p *Portal) pruneStaleMaps(now time.Time) {
+	p.mu.Lock()
+	for k, t := range p.hostLookupTried {
+		if now.Sub(t) >= hostLookupCooldown {
+			delete(p.hostLookupTried, k)
+		}
 	}
-	info, err := os.Stat(path)
-	if err != nil || info.Size() <= maxLogBytes {
-		return
+	for k, exp := range p.adminTokens {
+		if now.After(exp) {
+			delete(p.adminTokens, k)
+		}
 	}
-	data, err := os.ReadFile(path)
-	if err != nil || len(data) <= maxLogBytes/2 {
-		return
+	activeUsers := make(map[string]bool, len(p.sessions))
+	for _, s := range p.sessions {
+		activeUsers[s.Username] = true
 	}
-	keep := data[len(data)-(maxLogBytes/2):]
-	if nl := bytes.IndexByte(keep, '\n'); nl >= 0 && nl+1 < len(keep) {
-		keep = keep[nl+1:]
+	for u := range p.vpnLimiters {
+		if _, exists := p.usersCfg[u]; !exists && !activeUsers[u] {
+			delete(p.vpnLimiters, u)
+		}
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0644)
-	if err == nil {
-		_, _ = f.Write(keep)
-		_ = f.Close()
+	for u := range p.userBudgets {
+		if _, exists := p.usersCfg[u]; !exists && !activeUsers[u] {
+			delete(p.userBudgets, u)
+		}
 	}
+	p.mu.Unlock()
+
+	loginRateLimiter.prune(now)
+	osProbeLimiter.prune(now)
 }
 
 func (p *Portal) watchdogLoop() {
@@ -1103,7 +1117,9 @@ func (p *Portal) watchdogLoop() {
 		ticks++
 		if ticks%3 == 0 {
 			p.syncDHCPHostnamesFromVault()
-			trimLogFileIfLarge(p.logPath)
+		}
+		if ticks%30 == 0 {
+			p.pruneStaleMaps(time.Now())
 		}
 		if p.dryRun {
 			continue

@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -44,13 +45,20 @@ var (
 	reSetmacLn  = regexp.MustCompile(`^\s*([A-Za-z0-9_]+)\[ID:\s*(\d+)\]\s+is\s+(.*)$`)
 )
 
+type PendingSSIDEntry struct {
+	ESSID       string `json:"essid"`
+	LiveAtApply string `json:"live_at_apply,omitempty"`
+	UpdatedAt   int64  `json:"updated_at"`
+}
+
 type RouterAuthConfig struct {
-	VFHost        string            `json:"vf_host"`
-	VFUser        string            `json:"vf_user"`
-	VFPass        string            `json:"vf_pass"`
-	WELedOff      bool              `json:"we_led_off"`
-	VFLedOff      bool              `json:"vf_led_off"`
-	WiFiPassCache map[string]string `json:"wifi_pass_cache,omitempty"` // key: "we|row" or "vf|row"
+	VFHost        string                      `json:"vf_host"`
+	VFUser        string                      `json:"vf_user"`
+	VFPass        string                      `json:"vf_pass"`
+	WELedOff      bool                        `json:"we_led_off"`
+	VFLedOff      bool                        `json:"vf_led_off"`
+	WiFiPassCache map[string]string           `json:"wifi_pass_cache,omitempty"` // key: "we|row" or "vf|row"
+	SSIDCache     map[string]PendingSSIDEntry `json:"ssid_cache,omitempty"`      // key: "<target>:<row>"
 }
 
 type RouterPortInfo struct {
@@ -87,20 +95,22 @@ type RouterRadioInfo struct {
 }
 
 type RouterSSIDInfo struct {
-	Row          int    `json:"row"`
-	ViewName     string `json:"view_name"`
-	IFName       string `json:"ifname"`
-	Alias        string `json:"alias"`
-	Band         string `json:"band"`
-	Enable       bool   `json:"enable"`
-	ESSID        string `json:"essid"`
-	Hidden       bool   `json:"hidden"`
-	MaxUsers     string `json:"max_users"`
-	VapIsolation bool   `json:"vap_isolation"`
-	ForceWiFi5   string `json:"force_wifi5,omitempty"`
-	PSKRow       int    `json:"psk_row"`
-	Password     string `json:"password"`
-	PassMasked   bool   `json:"pass_masked"`
+	Row           int    `json:"row"`
+	ViewName      string `json:"view_name"`
+	IFName        string `json:"ifname"`
+	Alias         string `json:"alias"`
+	Band          string `json:"band"`
+	Enable        bool   `json:"enable"`
+	ESSID         string `json:"essid"`
+	LiveESSID     string `json:"live_essid,omitempty"`
+	PendingReboot bool   `json:"pending_reboot,omitempty"`
+	Hidden        bool   `json:"hidden"`
+	MaxUsers      string `json:"max_users"`
+	VapIsolation  bool   `json:"vap_isolation"`
+	ForceWiFi5    string `json:"force_wifi5,omitempty"`
+	PSKRow        int    `json:"psk_row"`
+	Password      string `json:"password"`
+	PassMasked    bool   `json:"pass_masked"`
 }
 
 type WiFiClientInfo struct {
@@ -187,6 +197,7 @@ func NewRouterController(v *Vault, lanIface string) *RouterController {
 			VFHost:        defaultVFHost,
 			VFUser:        defaultVFUser,
 			WiFiPassCache: make(map[string]string),
+			SSIDCache:     make(map[string]PendingSSIDEntry),
 		},
 	}
 }
@@ -213,6 +224,11 @@ func (rc *RouterController) LoadAuth() {
 		} else if rc.auth.WiFiPassCache == nil {
 			rc.auth.WiFiPassCache = make(map[string]string)
 		}
+		if cfg.SSIDCache != nil {
+			rc.auth.SSIDCache = cfg.SSIDCache
+		} else if rc.auth.SSIDCache == nil {
+			rc.auth.SSIDCache = make(map[string]PendingSSIDEntry)
+		}
 		rc.mu.Unlock()
 	}
 }
@@ -220,6 +236,9 @@ func (rc *RouterController) LoadAuth() {
 func (rc *RouterController) saveAuthLocked() error {
 	if rc.auth.WiFiPassCache == nil {
 		rc.auth.WiFiPassCache = make(map[string]string)
+	}
+	if rc.auth.SSIDCache == nil {
+		rc.auth.SSIDCache = make(map[string]PendingSSIDEntry)
 	}
 	b, _ := json.MarshalIndent(rc.auth, "", "  ")
 	if err := rc.vault.writeFileWithHeal(routerAuthFile, b); err != nil {
@@ -265,7 +284,96 @@ func (rc *RouterController) getAuth() RouterAuthConfig {
 	for k, v := range rc.auth.WiFiPassCache {
 		cp.WiFiPassCache[k] = v
 	}
+	cp.SSIDCache = make(map[string]PendingSSIDEntry, len(rc.auth.SSIDCache))
+	for k, v := range rc.auth.SSIDCache {
+		cp.SSIDCache[k] = v
+	}
 	return cp
+}
+
+func pendingSSIDKeyVault(target string, row int) string {
+	return fmt.Sprintf("%s:%d", strings.ToLower(strings.TrimSpace(target)), row)
+}
+
+func (rc *RouterController) setPendingSSID(target string, row int, essid, liveAtApply string) {
+	e := strings.TrimSpace(essid)
+	live := strings.TrimSpace(liveAtApply)
+	if e == "" || isMaskedStars(e) {
+		return
+	}
+	if live != "" && live == e {
+		rc.deletePendingSSID(target, row)
+		return
+	}
+	key := pendingSSIDKeyVault(target, row)
+	rc.mu.Lock()
+	if rc.auth.SSIDCache == nil {
+		rc.auth.SSIDCache = make(map[string]PendingSSIDEntry)
+	}
+	prev, exists := rc.auth.SSIDCache[key]
+	if !exists || prev.ESSID != e || prev.LiveAtApply != live {
+		rc.auth.SSIDCache[key] = PendingSSIDEntry{
+			ESSID:       e,
+			LiveAtApply: live,
+			UpdatedAt:   time.Now().Unix(),
+		}
+		_ = rc.saveAuthLocked()
+	}
+	rc.mu.Unlock()
+}
+
+func (rc *RouterController) deletePendingSSID(target string, row int) {
+	key := pendingSSIDKeyVault(target, row)
+	rc.mu.Lock()
+	if _, ok := rc.auth.SSIDCache[key]; ok {
+		delete(rc.auth.SSIDCache, key)
+		_ = rc.saveAuthLocked()
+	}
+	rc.mu.Unlock()
+}
+
+func reconcileESSIDVault(dbVal, iwVal string, entry PendingSSIDEntry, hasEntry bool) (essid, liveESSID string, pendingReboot, clearCache bool) {
+	d := strings.TrimSpace(dbVal)
+	live := strings.TrimSpace(iwVal)
+	if d != "" && !isMaskedStars(d) {
+		return d, live, (live != "" && d != live), hasEntry
+	}
+	if hasEntry {
+		want := strings.TrimSpace(entry.ESSID)
+		if want != "" && !isMaskedStars(want) {
+			if live != "" && live == want {
+				return live, live, false, true
+			}
+			if entry.LiveAtApply != "" && live != "" && live != entry.LiveAtApply {
+				return live, live, false, true
+			}
+			return want, live, (live != "" && want != live), false
+		}
+		return live, live, false, true
+	}
+	return live, live, false, false
+}
+
+func (rc *RouterController) captureLiveESSIDByRow(target string) map[int]string {
+	res := make(map[int]string)
+	raw, err := rc.execTarget(target, `iwconfig; echo "@@SEC:WCFG@@"; sendcmd 1 DB p WLANCfg`, 10*time.Second)
+	if err != nil || raw == "" {
+		return res
+	}
+	parts := strings.SplitN(raw, "@@SEC:WCFG@@", 2)
+	if len(parts) != 2 {
+		return res
+	}
+	iwMap := parseIWConfigESSIDs(parts[0])
+	for _, r := range parseSendcmdXML(parts[1]) {
+		ifn := r.Fields["IfName"]
+		if ifn != "" {
+			if live, ok := iwMap[ifn]; ok {
+				res[r.No] = live
+			}
+		}
+	}
+	return res
 }
 
 func (rc *RouterController) setCachedWiFiPass(target string, pskRow int, pass string) {
@@ -572,6 +680,23 @@ func parseSendcmdXML(raw string) []DBRow {
 		}
 	}
 	return rows
+}
+
+func resolveESSIDVault(dbVal, iwVal string) string {
+	d := strings.TrimSpace(dbVal)
+	if d != "" && !isMaskedStars(d) {
+		return d
+	}
+	return strings.TrimSpace(iwVal)
+}
+
+func computeSSIDMismatchVault(dbVal, iwVal, resolved string) (liveESSID string, pendingReboot bool) {
+	d := strings.TrimSpace(dbVal)
+	live := strings.TrimSpace(iwVal)
+	if live != "" && d != "" && !isMaskedStars(d) && resolved != live {
+		return live, true
+	}
+	return live, false
 }
 
 func parseIWConfigESSIDs(raw string) map[string]string {
@@ -1208,11 +1333,10 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		if !isPrimary && !en {
 			continue
 		}
-		essid := r.Fields["ESSID"]
-		if essid == "" || isMaskedStars(essid) {
-			if realName, ok := iwESSIDs[ifn]; ok && realName != "" {
-				essid = realName
-			}
+		entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault(target, r.No)]
+		essid, liveESSID, pendingReboot, clearCache := reconcileESSIDVault(r.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+		if clearCache {
+			rc.deletePendingSSID(target, r.No)
 		}
 		pk := pskMap[vn]
 		pw := pk.pass
@@ -1237,20 +1361,22 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 			}
 		}
 		res.SSIDs = append(res.SSIDs, RouterSSIDInfo{
-			Row:          r.No,
-			ViewName:     vn,
-			IFName:       ifn,
-			Alias:        r.Fields["Alias"],
-			Band:         band,
-			Enable:       en,
-			ESSID:        essid,
-			Hidden:       r.Fields["ESSIDHideEnable"] == "1",
-			MaxUsers:     r.Fields["MaxUserNum"],
-			VapIsolation: r.Fields["VapIsolationEnable"] == "1",
-			ForceWiFi5:   r.Fields["ForceWiFi5"],
-			PSKRow:       pk.row,
-			Password:     pw,
-			PassMasked:   masked,
+			Row:           r.No,
+			ViewName:      vn,
+			IFName:        ifn,
+			Alias:         r.Fields["Alias"],
+			Band:          band,
+			Enable:        en,
+			ESSID:         essid,
+			LiveESSID:     liveESSID,
+			PendingReboot: pendingReboot,
+			Hidden:        r.Fields["ESSIDHideEnable"] == "1",
+			MaxUsers:      r.Fields["MaxUserNum"],
+			VapIsolation:  r.Fields["VapIsolationEnable"] == "1",
+			ForceWiFi5:    r.Fields["ForceWiFi5"],
+			PSKRow:        pk.row,
+			Password:      pw,
+			PassMasked:    masked,
 		})
 	}
 
@@ -1576,6 +1702,7 @@ func (rc *RouterController) handleCreds(w http.ResponseWriter, r *http.Request) 
 			NewPass string `json:"new_pass"`
 			Enable  *bool  `json:"enable"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 			return
@@ -1678,6 +1805,7 @@ func (rc *RouterController) handleTestVF(w http.ResponseWriter, r *http.Request)
 		Pass     string `json:"pass"`
 		SaveOnOK bool   `json:"save_on_ok"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 		return
@@ -1785,6 +1913,7 @@ func (rc *RouterController) handleAuth(w http.ResponseWriter, r *http.Request) {
 			VFPass string `json:"vf_pass"`
 			Test   bool   `json:"test"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 			return
@@ -1859,6 +1988,7 @@ func (rc *RouterController) handlePSKCache(w http.ResponseWriter, r *http.Reques
 			PSKRow int    `json:"psk_row"`
 			Pass   string `json:"pass"`
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid json"})
 			return
@@ -1869,6 +1999,53 @@ func (rc *RouterController) handlePSKCache(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		rc.setCachedWiFiPass(t, req.PSKRow, req.Pass)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (rc *RouterController) handleSSIDCache(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		a := rc.getAuth()
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "cache": a.SSIDCache})
+	case http.MethodPost:
+		var req struct {
+			Action      string `json:"action"` // "set" | "delete"
+			Target      string `json:"target"`
+			Row         int    `json:"row"`
+			ESSID       string `json:"essid"`
+			LiveAtApply string `json:"live_at_apply"`
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid json"})
+			return
+		}
+		t := strings.ToLower(strings.TrimSpace(req.Target))
+		if t != "vf" && t != "we" {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid target"})
+			return
+		}
+		if req.Row < 0 || req.Row > 256 {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid row"})
+			return
+		}
+		if strings.ContainsAny(req.ESSID, "\r\n\x00") || strings.ContainsAny(req.LiveAtApply, "\r\n\x00") {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid characters"})
+			return
+		}
+		switch strings.ToLower(strings.TrimSpace(req.Action)) {
+		case "delete":
+			rc.deletePendingSSID(t, req.Row)
+		default:
+			if strings.TrimSpace(req.ESSID) == "" || isMaskedStars(req.ESSID) {
+				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid essid"})
+				return
+			}
+			rc.setPendingSSID(t, req.Row, req.ESSID, req.LiveAtApply)
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
 	default:
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -1889,12 +2066,14 @@ func (rc *RouterController) handleStatus(w http.ResponseWriter, r *http.Request)
 }
 
 func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Request) {
-	weCfg, _ := rc.weExec("sendcmd 1 DB p WLANCfg")
+	auth := rc.getAuth()
+	weCfg, weCfgErr := rc.weExec("sendcmd 1 DB p WLANCfg")
 	iwOut, _ := rc.weExec("iwconfig")
 	iwESSIDs := parseIWConfigESSIDs(iwOut)
 
 	apBand := make(map[string]string)
-	var ssidLabels []string
+	ssidLabels := make([]string, 0)
+	ssidsOK := (weCfgErr == nil)
 	for _, row := range parseSendcmdXML(weCfg) {
 		ifn := row.Fields["IfName"]
 		vn := row.Fields["ViewName"]
@@ -1907,9 +2086,10 @@ func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Req
 		}
 		apBand[vn] = band
 		if row.Fields["Enable"] == "1" {
-			name := iwESSIDs[ifn]
-			if name == "" && !isMaskedStars(row.Fields["ESSID"]) {
-				name = row.Fields["ESSID"]
+			entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault("we", row.No)]
+			name, _, _, clearCache := reconcileESSIDVault(row.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+			if clearCache {
+				rc.deletePendingSSID("we", row.No)
 			}
 			if name != "" {
 				ssidLabels = append(ssidLabels, fmt.Sprintf("%s: %s", band, name))
@@ -1918,11 +2098,11 @@ func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Req
 	}
 	weAD, err := rc.weExec("sendcmd 1 DB p WLANAD")
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "clients": []WiFiClientInfo{}, "ssids": ssidLabels, "error": err.Error()})
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": false, "clients": []WiFiClientInfo{}, "ssids": ssidLabels, "ssids_ok": ssidsOK, "error": err.Error()})
 		return
 	}
 	clients := parseWLANClients("we", weAD, apBand)
-	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "clients": clients, "ssids": ssidLabels})
+	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "clients": clients, "ssids": ssidLabels, "ssids_ok": ssidsOK})
 }
 
 func (rc *RouterController) handleDBTable(w http.ResponseWriter, r *http.Request) {
@@ -1974,6 +2154,7 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 		Save        *bool          `json:"save"`
 		ForceExpert bool           `json:"force_expert"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "طلب غير صالح"})
 		return
@@ -2044,6 +2225,7 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		var cmds []string
+		hasESSIDUpdate := false
 		for _, u := range req.Updates {
 			if !reIdentSafe.MatchString(u.Table) || !reIdentSafe.MatchString(u.Key) || u.Row < 0 || u.Row > 256 {
 				writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": fmt.Sprintf("بيانات تعديل غير صالحة: %s.%s", u.Table, u.Key)})
@@ -2075,7 +2257,14 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 				})
 				return
 			}
+			if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isMaskedStars(u.Val) {
+				hasESSIDUpdate = true
+			}
 			cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set %s %d %s %s", u.Table, u.Row, u.Key, shellQuote(u.Val)))
+		}
+		var liveBefore map[int]string
+		if hasESSIDUpdate {
+			liveBefore = rc.captureLiveESSIDByRow(target)
 		}
 		if doSave {
 			cmds = append(cmds, "sendcmd 1 DB save")
@@ -2088,6 +2277,9 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 		for _, u := range req.Updates {
 			if strings.EqualFold(u.Table, "WLANPSK") && (strings.EqualFold(u.Key, "KeyPassphrase") || strings.EqualFold(u.Key, "PreSharedKey")) {
 				rc.setCachedWiFiPass(target, u.Row, u.Val)
+			}
+			if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isMaskedStars(u.Val) {
+				rc.setPendingSSID(target, u.Row, u.Val, liveBefore[u.Row])
 			}
 		}
 		log.Printf("Router %s db_batch applied (%d updates, save=%v)", target, len(req.Updates), doSave)
@@ -2205,6 +2397,10 @@ func (rc *RouterController) handleBackupDownload(w http.ResponseWriter, r *http.
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, name))
+	if cd := mime.FormatMediaType("attachment", map[string]string{"filename": name}); cd != "" {
+		w.Header().Set("Content-Disposition", cd)
+	} else {
+		w.Header().Set("Content-Disposition", "attachment")
+	}
 	_, _ = w.Write(data)
 }

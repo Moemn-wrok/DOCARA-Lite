@@ -38,3 +38,26 @@ func applyFastTCPDeadPeerOpts(tc *net.TCPConn, userTimeoutMs int) {
 		}
 	})
 }
+
+// raiseNofileLimit performs a best-effort raise of RLIMIT_NOFILE soft limit up to target
+// (clamped by rlim.Max) and returns the active soft limit.
+func raiseNofileLimit(target uint64) uint64 {
+	var rlim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rlim); err != nil {
+		return 1024
+	}
+	if rlim.Cur < target {
+		newCur := target
+		if rlim.Max > 0 && newCur > rlim.Max {
+			newCur = rlim.Max
+		}
+		if newCur > rlim.Cur {
+			orig := rlim.Cur
+			rlim.Cur = newCur
+			if err := syscall.Setrlimit(syscall.RLIMIT_NOFILE, &rlim); err != nil {
+				return orig
+			}
+		}
+	}
+	return rlim.Cur
+}

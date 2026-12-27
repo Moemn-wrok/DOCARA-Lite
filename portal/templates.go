@@ -358,7 +358,7 @@ setB('rM','rS',{{.RemBytes}});
 
 var adminLoginTpl = template.Must(template.New("admin_login").Parse(`<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DOCARA Admin Login v7.2</title>
+<title>DOCARA Admin Login v7.3</title>
 <style>
 body{font-family:'Segoe UI',system-ui,sans-serif;background:#030914;background-image:radial-gradient(circle at 50% 35%,#0a2246 0%,#040d21 45%,#02050d 100%);color:#e2e8f0;display:flex;justify-content:center;align-items:center;min-height:100vh;margin:0;padding:14px}
 .card{background:rgba(16,32,58,.82);border:1px solid rgba(0,210,255,.28);padding:28px;border-radius:16px;width:92%;max-width:360px;box-shadow:0 15px 35px rgba(0,0,0,.55)}
@@ -370,7 +370,7 @@ button{width:100%;padding:12px;margin-top:12px;border:0;border-radius:10px;backg
 .err{background:#7f1d1d;color:#fecaca;padding:10px;border-radius:8px;text-align:center;font-size:13px;margin-bottom:10px}
 .bt{text-align:center;color:#7dd3fc;opacity:.7;font-size:11.5px;margin-top:16px}
 </style></head><body><div class="card">
-{{.LogoSVG}}<small>لوحة تحكم الأدمن • DOCARA v7.2</small>
+{{.LogoSVG}}<small>لوحة تحكم الأدمن • DOCARA v7.3</small>
 {{if .Error}}<div class="err">{{.Error}}</div>{{end}}
 <form method="POST" action="/admin/login">
 <input name="username" placeholder="اسم الأدمن" value="admin" required>

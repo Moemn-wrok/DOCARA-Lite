@@ -53,7 +53,7 @@ chmod +x /var/apps/docara_portal
 /var/apps/docara_portal -version
 ```
 *(استبدل `/mnt/usb1_1` بالمسار اللي ظهرلك في الخطوة 2).*  
-**التحقق:** لازم يطبعلك **`DOCARA-Lite Portal v7.2-public`** واسم المؤلف ورخصة GPLv3.
+**التحقق:** لازم يطبعلك **`DOCARA-Lite Portal v7.3-public`** واسم المؤلف ورخصة GPLv3.
 
 2. **تجربة البوابة بوضع `-dry-run` بدون لمس الفايروول (موصى به):**  
    أنشئ ملف `/tmp/docara_test/config.json` معزول على بورت `8099` (الخطوات الكاملة والمحتوى الجاهز في **[`docs/FAQ_AND_SAFETY.md`](FAQ_AND_SAFETY.md)**)، ثم شغّل:
@@ -76,7 +76,7 @@ ps | grep docara_portal | grep -v grep
 cat /var/apps/docara.log
 ```
 **التحقق:** لازم يظهرلك في الـ Log سطر:
-`DOCARA-Lite v7.2-public listening on http://10.0.0.1:8080 ...` (بعنوان IP راوترك).
+`DOCARA-Lite v7.3-public listening on http://10.0.0.1:8080 ...` (بعنوان IP راوترك).
 
 ---
 

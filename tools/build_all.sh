@@ -17,7 +17,7 @@ build_pair() {
   (cd "$ROOT/vault"  && CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" GOARM="$ARM" GOMIPS="$MIPS" go build -trimpath -ldflags="-s -w" -o "$DIST/docara_vault_$TAG" .)
 }
 
-echo "=== Building DOCARA-Lite v7.2-public ==="
+echo "=== Building DOCARA-Lite v7.3-public ==="
 build_pair "armv5"  "arm"    "5" ""
 build_pair "armv7"  "arm"    "7" ""
 build_pair "arm64"  "arm64"  ""  ""

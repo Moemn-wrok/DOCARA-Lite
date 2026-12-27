@@ -39,6 +39,33 @@ sh_squote() {
   printf '%s' "$1" | sed "s/'/'\\\\''/g"
 }
 
+portal_http_ok() {
+  BASE="$1"
+  CODE=$("$WDCURL" -s -o /dev/null -w '%{http_code}' --connect-timeout 3 -m 5 "${BASE}/healthz" 2>/dev/null)
+  if [ "$CODE" = "200" ]; then
+    return 0
+  fi
+  if [ "$CODE" = "404" ] || [ "$CODE" = "302" ]; then
+    "$WDCURL" -s --connect-timeout 3 -m 5 "${BASE}/" >/dev/null 2>&1
+    return $?
+  fi
+  return 1
+}
+
+check_portal_up() {
+  RETRY=0
+  while [ "$RETRY" -lt 3 ]; do
+    if portal_http_ok "http://${VF_IP}:${VF_PORT}"; then
+      return 0
+    fi
+    RETRY=$((RETRY + 1))
+    if [ "$RETRY" -lt 3 ]; then
+      sleep 3
+    fi
+  done
+  return 1
+}
+
 log() {
   LINES=$(awk 'END{print NR+0}' "$LOG" 2>/dev/null)
   if [ "${LINES:-0}" -ge 200 ]; then
@@ -80,7 +107,15 @@ ensure_usb_and_vault() {
     "$FSCK_BIN" -a -w "$USB_DEV" >/tmp/usb_heal.log 2>&1
     mkdir -p "$USB_MNT"
     mount -t vfat -o "$MNT_OPTS" "$USB_DEV" "$USB_MNT" >/dev/null 2>&1
-    log "USB heal finished (remount rc=$?)"
+    RC_MNT=$?
+    log "USB heal finished (remount rc=$RC_MNT)"
+    if [ "$RC_MNT" -ne 0 ]; then
+      log "USB remount failed (rc=$RC_MNT) - backing off 10s before retry"
+      sleep 10
+    elif ! (echo ok > "$USB_MNT/.wd_rw_probe" 2>/dev/null && rm -f "$USB_MNT/.wd_rw_probe" 2>/dev/null); then
+      log "USB still not writable after heal - backing off 10s before retry"
+      sleep 10
+    fi
   fi
 
   if ! ps | grep docara_vault | grep -v grep >/dev/null 2>&1; then
@@ -99,7 +134,7 @@ ensure_usb_and_vault() {
   fi
 }
 
-echo "=== $(date) DOCARA-Lite Watchdog v7.3 (Public) started (PID $$) ===" > "$LOG"
+echo "=== $(date) DOCARA-Lite Watchdog v7.3.1 (Public) started (PID $$) ===" > "$LOG"
 LAST_STATE=""
 WAIT_CNT=0
 
@@ -117,7 +152,7 @@ while true; do
     continue
   fi
 
-  if "$WDCURL" --connect-timeout 2 -m 3 "http://${VF_IP}:${VF_PORT}/" >/dev/null 2>&1; then
+  if check_portal_up; then
     if [ "$LAST_STATE" != "UP" ]; then
       log "Portal is UP on ${VF_IP}:${VF_PORT}"
       LAST_STATE="UP"
@@ -167,6 +202,37 @@ while true; do
     printf 'N=/tmp/ab_null.tmp\r\n'
     printf 'FORCE_BOOT=%s\r\n' "$FORCE_BOOT"
     printf 'OPT_MAC="%s"\r\n' "$OPTIONAL_BR0_MAC"
+    printf 'VF_PORT=%s\r\n' "$VF_PORT"
+    printf 'local_ok() {\r\n'
+    printf '  C=$(curl -s -o $N -w "%%{http_code}" --connect-timeout 3 -m 5 "http://127.0.0.1:${VF_PORT}/healthz" 2>$N)\r\n'
+    printf '  [ "$C" = "200" ] && return 0\r\n'
+    printf '  if [ "$C" = "404" ] || [ "$C" = "302" ]; then\r\n'
+    printf '    curl -s --connect-timeout 3 -m 5 -o $N "http://127.0.0.1:${VF_PORT}/" 2>$N\r\n'
+    printf '    return $?\r\n'
+    printf '  fi\r\n'
+    printf '  return 1\r\n'
+    printf '}\r\n'
+    printf "PIDS=\$(ps 2>\$N | awk '/docara_portal/ && !/awk/ {print \$1}')\r\n"
+    printf 'if [ -n "$PIDS" ]; then\r\n'
+    printf '  if local_ok; then\r\n'
+    printf '    echo ALREADY_""UP\r\n'
+    printf '    exit 0\r\n'
+    printf '  fi\r\n'
+    printf '  sleep 2\r\n'
+    printf '  if local_ok; then\r\n'
+    printf '    echo ALREADY_""UP\r\n'
+    printf '    exit 0\r\n'
+    printf '  fi\r\n'
+    printf '  for p in $PIDS; do kill "$p" >$N 2>&1; done\r\n'
+    printf '  w=0\r\n'
+    printf '  while [ $w -lt 3 ]; do\r\n'
+    printf '    sleep 1\r\n'
+    printf "    ALIVE=\$(ps 2>\$N | awk '/docara_portal/ && !/awk/ {print \$1}')\r\n"
+    printf '    [ -z "$ALIVE" ] && break\r\n'
+    printf '    w=$((w+1))\r\n'
+    printf '  done\r\n'
+    printf "  for p in \$(ps 2>\$N | awk '/docara_portal/ && !/awk/ {print \$1}'); do kill -9 \"\$p\" >\$N 2>&1; done\r\n"
+    printf 'fi\r\n'
     printf 'if ! iptables -L FORWARD -nv 2>$N | grep "DROP.*br0.*!br0" >$N 2>&1; then\r\n'
     printf '  iptables -I FORWARD 1 -i br0 ! -o br0 -j DROP >$N 2>&1\r\n'
     printf 'fi\r\n'
@@ -208,7 +274,7 @@ while true; do
     printf '  /var/apps/docara_portal -config /var/apps/config.json -vault http://%s:%s -daemon >/tmp/ab.log 2>&1\r\n' "$VAULT_IP" "$VAULT_PORT"
     printf '  i=0\r\n'
     printf '  while [ $i -lt 25 ]; do\r\n'
-    printf '    if iptables -L FORWARD -n 2>$N | grep DOCARA_FWD >$N 2>&1 && curl -s --connect-timeout 1 -m 2 -o $N http://%s:%s/ >$N 2>&1; then break; fi\r\n' "$VF_IP" "$VF_PORT"
+    printf '    if iptables -L FORWARD -n 2>$N | grep DOCARA_FWD >$N 2>&1 && local_ok; then break; fi\r\n'
     printf '    sleep 1\r\n'
     printf '    i=$((i+1))\r\n'
     printf '  done\r\n'
@@ -222,16 +288,24 @@ while true; do
     sleep 1
     printf 'sh /tmp/wd_boot.sh </dev/null; rm -f /tmp/wd_boot.sh; exit\r\n'
     k=0
-    while [ $k -lt 50 ]; do
+    while [ $k -lt 65 ]; do
       sleep 1
       printf '\r\n' 2>/dev/null || break
       k=$((k+1))
     done
-  ) | "$WDCURL" --connect-timeout 3 -m 60 "telnet://${VF_IP}:23" >"$OUTFILE" 2>&1
+  ) | "$WDCURL" --connect-timeout 3 -m 75 "telnet://${VF_IP}:23" >"$OUTFILE" 2>&1
   RC=$?
 
   CLEAN=$(awk '{gsub(/[^ -~]/, ""); print}' "$OUTFILE" 2>/dev/null)
-  if echo "$CLEAN" | grep -q "MAC_FIXED"; then
+  if echo "$CLEAN" | grep -q "ALREADY_UP"; then
+    if [ "$LAST_STATE" != "UP" ]; then
+      log "Portal already running & healthy on $VF_IP (skipped relaunch)"
+      LAST_STATE="UP"
+    fi
+    WAIT_CNT=0
+    sleep 10
+    continue
+  elif echo "$CLEAN" | grep -q "MAC_FIXED"; then
     if [ "$LAST_STATE" != "MACFIX" ]; then
       log "Locked FORWARD & fixed br0 MAC on $VF_IP - refreshing ARP..."
       LAST_STATE="MACFIX"

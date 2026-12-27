@@ -744,17 +744,44 @@ func (p *Portal) scanVFTelnetSessions() {
 	}
 
 	p.mu.Lock()
+	var newKeys []string
+	for k := range cur {
+		if !p.activeTelnet[k] {
+			newKeys = append(newKeys, k)
+		}
+	}
+	p.mu.Unlock()
+
+	type newPeer struct {
+		mac string
+		dev string
+	}
+	resolved := make(map[string]newPeer, len(newKeys))
+	for _, k := range newKeys {
+		rip := cur[k]
+		mac := lookupMAC(rip)
+		dev := p.lookupAndCacheDeviceName(mac)
+		if dev == "" {
+			dev = rip
+		}
+		resolved[k] = newPeer{mac: mac, dev: dev}
+	}
+
+	p.mu.Lock()
 	if p.activeTelnet == nil {
 		p.activeTelnet = make(map[string]bool)
 	}
 	for k, rip := range cur {
 		if !p.activeTelnet[k] {
 			p.activeTelnet[k] = true
-			mac := lookupMAC(rip)
-			dev := p.resolveDeviceNameLocked(mac, rip)
+			rp := resolved[k]
+			dev := rp.dev
+			if dev == "" {
+				dev = p.resolveDeviceNameLocked(rp.mac, rip)
+			}
 			p.logEventLocked("vf", "telnet", "warn",
 				fmt.Sprintf("اتصال Telnet مباشر على فودافون من %s (%s)", dev, rip),
-				fmt.Sprintf("Socket: %s | MAC: %s", k, mac))
+				fmt.Sprintf("Socket: %s | MAC: %s", k, rp.mac))
 		}
 	}
 	for k := range p.activeTelnet {
@@ -781,6 +808,16 @@ func (p *Portal) dualRouterMonitorLoop() {
 		combined := make([]WiFiClientSnap, 0, len(vfList)+len(weList))
 		combined = append(combined, vfList...)
 		combined = append(combined, weList...)
+
+		// Pre-resolve unknown MAC hostnames outside p.mu.Lock() so sendcmd never stalls HTTP/VPN.
+		seenMAC := make(map[string]bool, len(combined))
+		for _, c := range combined {
+			mu := strings.ToUpper(strings.TrimSpace(c.MAC))
+			if mu != "" && !seenMAC[mu] {
+				seenMAC[mu] = true
+				p.lookupAndCacheDeviceName(mu)
+			}
+		}
 
 		p.mu.Lock()
 		if len(vfSSIDs) > 0 {
@@ -1200,6 +1237,9 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 	}
 
 	vfClients, _ := p.readLocalVFWiFiClients()
+	for i := range vfClients {
+		p.lookupAndCacheDeviceName(vfClients[i].MAC)
+	}
 	p.mu.Lock()
 	for i := range vfClients {
 		vfClients[i].DeviceName = p.resolveDeviceNameLocked(vfClients[i].MAC, vfClients[i].IP)

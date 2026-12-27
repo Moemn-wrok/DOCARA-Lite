@@ -23,7 +23,7 @@ find_bin() {
 }
 
 echo "========================================================"
-echo "   DOCARA-Lite Router Compatibility Probe (v7.3-public) "
+echo "   DOCARA-Lite Router Compatibility Probe (v7.3.1-public) "
 echo "========================================================"
 
 # 1. Architecture & Kernel (with /proc fallbacks for minimal BusyBox like F670L)

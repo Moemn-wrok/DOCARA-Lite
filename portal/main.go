@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -138,68 +139,72 @@ type PersistentState struct {
 }
 
 type Portal struct {
-	mu             sync.Mutex
-	saveMu         sync.Mutex
-	cfgPath        string
-	logPath        string
-	cfg            AppConfig
-	dryRun         bool
-	vaultURL       string
-	vaultToken     string
-	vaultClient    *http.Client
-	probeClient    *http.Client
-	otaClient      *http.Client
-	vaultOK        bool
-	stateDirty     bool
-	cfgDirty       bool
-	mtDirty        bool
-	mtForceBoth    bool
-	saveCh         chan struct{}
-	usersCfg       map[string]UserConfig
-	state          PersistentState
-	sessions       map[string]*Session              // key: IP
-	logoutReceipts map[string]*LogoutReceipt        // key: IP
-	userBaseUsed   map[string]uint64                // key: username (session-batch baseline)
-	blockedDnIPs   map[string]time.Time             // key: IP (temporary download DROP after kick/logout)
-	natInsertIdx   int                              // dynamic rule index in DOCARA_NAT
-	fwdInsertIdx   int                              // dynamic rule index in DOCARA_FWD
-	vpnDomains     []string
-	activeConns    map[string]map[net.Conn]struct{} // key: IP
-	totalConns     atomic.Int32
-	vpnLimiters    map[string]*userRateLimiter      // key: username
-	userBudgets    map[string]*userQuotaBudget      // key: username (live atomic byte budget)
-	quotaCheckCh   chan struct{}
-	userMarkID     map[string]int // key: username -> 10..999
-	nextMarkID     int
-	qosEngine      string
-	wanIface       string
-	wanRxBytes     uint64
-	wanTxBytes     uint64
-	wanLastTime    time.Time
-	wanRxBps       float64
-	wanTxBps       float64
-	prevCPUIdle    uint64
-	prevCPUTotal   uint64
-	cpuPercent     int
-	pingStr        string
-	lastPingTime   time.Time
-	pingWakeCh     chan struct{}
-	usbStatus      string
-	devNames       map[string]string
-	dhcpHosts      map[string]string
-	adminTokens    map[string]time.Time
-	useFileB       bool
-	useMikrotikB   bool
-	tgClient       *http.Client
-	tgOffset       int64
-	tgPending      []string
-	tgAlertCh      chan struct{}
-	tgPinCh        chan struct{}
-	tgReloadCh     chan struct{}
-	lastPinSig     string
-	lastPinDevSig  string
-	lastPinTime    time.Time
-	pinFailCnt     int
+	mu              sync.Mutex
+	fwMu            sync.Mutex
+	saveMu          sync.Mutex
+	cfgPath         string
+	logPath         string
+	cfg             AppConfig
+	dryRun          bool
+	vaultURL        string
+	vaultToken      string
+	vaultClient     *http.Client
+	probeClient     *http.Client
+	otaClient       *http.Client
+	vaultOK         bool
+	stateDirty      bool
+	cfgDirty        bool
+	mtDirty         bool
+	mtForceBoth     bool
+	saveCh          chan struct{}
+	usersCfg        map[string]UserConfig
+	state           PersistentState
+	sessions        map[string]*Session              // key: IP
+	logoutReceipts  map[string]*LogoutReceipt        // key: IP
+	userBaseUsed    map[string]uint64                // key: username (session-batch baseline)
+	blockedDnIPs    map[string]time.Time             // key: IP (temporary download DROP after kick/logout)
+	fwQueue         []fwAction                       // FIFO queue drained under fwMu outside p.mu
+	fwSeq           uint64
+	natInsertIdx    int                              // dynamic rule index in DOCARA_NAT (guarded by fwMu)
+	fwdInsertIdx    int                              // dynamic rule index in DOCARA_FWD (guarded by fwMu)
+	vpnDomains      []string
+	activeConns     map[string]map[net.Conn]struct{} // key: IP
+	totalConns      atomic.Int32
+	vpnLimiters     map[string]*userRateLimiter      // key: username
+	userBudgets     map[string]*userQuotaBudget      // key: username (live atomic byte budget)
+	quotaCheckCh    chan struct{}
+	userMarkID      map[string]int // key: username -> 10..999
+	nextMarkID      int
+	qosEngine       string
+	wanIface        string
+	wanRxBytes      uint64
+	wanTxBytes      uint64
+	wanLastTime     time.Time
+	wanRxBps        float64
+	wanTxBps        float64
+	prevCPUIdle     uint64
+	prevCPUTotal    uint64
+	cpuPercent      int
+	pingStr         string
+	lastPingTime    time.Time
+	pingWakeCh      chan struct{}
+	usbStatus       string
+	devNames        map[string]string
+	dhcpHosts       map[string]string
+	hostLookupTried map[string]time.Time
+	adminTokens     map[string]time.Time
+	useFileB        bool
+	useMikrotikB    bool
+	tgClient        *http.Client
+	tgOffset        int64
+	tgPending       []string
+	tgAlertCh       chan struct{}
+	tgPinCh         chan struct{}
+	tgReloadCh      chan struct{}
+	lastPinSig      string
+	lastPinDevSig   string
+	lastPinTime     time.Time
+	pinFailCnt      int
 
 	// Cairo Time Server, Unified Event Log & Dual-Router Telemetry
 	timeSynced   bool
@@ -219,7 +224,7 @@ type Portal struct {
 }
 
 const (
-	appVersion    = "v7.3-public"
+	appVersion    = "v7.3.1-public"
 	mbBytes       = 1000 * 1000
 	gbBytes       = 1000 * 1000 * 1000
 	soOriginalDst = 80
@@ -444,6 +449,16 @@ func (p *Portal) readLocalVFLedStatus() (anyOn bool, activeCount int, totalCount
 	return activeCount > 0, activeCount, totalCount
 }
 
+func isAddrInUse(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.EADDRINUSE) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "address already in use")
+}
+
 func (p *Portal) readLocalVFLedOn() bool {
 	on, _, _ := p.readLocalVFLedStatus()
 	return on
@@ -491,14 +506,11 @@ func main() {
 			log.Fatalf("failed to start daemon: %v", err)
 		}
 		_ = lf.Close()
-		_ = os.WriteFile(*pidPath, []byte(fmt.Sprintf("%d\n", cmd.Process.Pid)), 0644)
 		fmt.Printf("Started detached daemon PID %d\n", cmd.Process.Pid)
 		return
 	}
 
 	signal.Ignore(syscall.SIGHUP)
-	_ = os.MkdirAll(filepath.Dir(*pidPath), 0777)
-	_ = os.WriteFile(*pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0644)
 
 	raw, err := os.ReadFile(*cfgPath)
 	if err != nil {
@@ -619,10 +631,11 @@ func main() {
 		qosEngine:      "disabled",
 		pingStr:        "...",
 		pingWakeCh:     make(chan struct{}, 1),
-		usbStatus:      "INIT",
-		devNames:       make(map[string]string),
-		dhcpHosts:      make(map[string]string),
-		adminTokens:    make(map[string]time.Time),
+		usbStatus:       "INIT",
+		devNames:        make(map[string]string),
+		dhcpHosts:       make(map[string]string),
+		hostLookupTried: make(map[string]time.Time),
+		adminTokens:     make(map[string]time.Time),
 		tgClient:       newIPv4HTTPClient(25 * time.Second),
 		tgAlertCh:      make(chan struct{}, 1),
 		tgPinCh:        make(chan struct{}, 1),
@@ -644,6 +657,39 @@ func main() {
 	}
 	p.cfg.Users = cfg.Users
 
+	// Bind HTTP (:8080), SNI (:8443), and Speed (:8444) listeners FIRST
+	// so a duplicate instance exits cleanly without touching iptables or docara.pid.
+	httpLn, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.ListenPort))
+	if err != nil {
+		if isAddrInUse(err) {
+			log.Printf("Another docara_portal instance is already listening on :%d (%v); exiting cleanly without modifying iptables or %s", cfg.ListenPort, err, *pidPath)
+			return
+		}
+		log.Fatalf("HTTP listen failed on :%d: %v", cfg.ListenPort, err)
+	}
+	vpnLn, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.VPNProxyPort))
+	if err != nil {
+		_ = httpLn.Close()
+		if isAddrInUse(err) {
+			log.Printf("Another docara_portal instance is already listening on :%d (%v); exiting cleanly without modifying iptables or %s", cfg.VPNProxyPort, err, *pidPath)
+			return
+		}
+		log.Fatalf("SNI gatekeeper listen failed on :%d: %v", cfg.VPNProxyPort, err)
+	}
+	speedLn, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.VPNProxyPort+1))
+	if err != nil {
+		_ = vpnLn.Close()
+		_ = httpLn.Close()
+		if isAddrInUse(err) {
+			log.Printf("Another docara_portal instance is already listening on :%d (%v); exiting cleanly without modifying iptables or %s", cfg.VPNProxyPort+1, err, *pidPath)
+			return
+		}
+		log.Fatalf("Speed shaper listen failed on :%d: %v", cfg.VPNProxyPort+1, err)
+	}
+
+	_ = os.MkdirAll(filepath.Dir(*pidPath), 0777)
+	_ = os.WriteFile(*pidPath, []byte(fmt.Sprintf("%d\n", os.Getpid())), 0644)
+
 	p.initDeviceNames()
 	p.syncDHCPHostnamesFromVault()
 	p.loadEventsFromVault()
@@ -658,6 +704,9 @@ func main() {
 		p.disableHardwareOffload()
 		p.ensureDefaultRoute()
 		if err := p.setupIptables(); err != nil {
+			_ = speedLn.Close()
+			_ = vpnLn.Close()
+			_ = httpLn.Close()
 			log.Fatalf("iptables setup failed: %v", err)
 		}
 		p.initQoS()
@@ -665,51 +714,17 @@ func main() {
 		log.Println("[DRY-RUN] iptables modifications disabled")
 	}
 
-	vpnLn, err := p.startSNIGatekeeper()
-	if err != nil {
-		log.Fatalf("SNI gatekeeper failed on port %d: %v", cfg.VPNProxyPort, err)
-	}
-	speedLn, err := p.startSpeedShaper()
-	if err != nil {
-		_ = vpnLn.Close()
-		log.Fatalf("Speed shaper failed on port %d: %v", cfg.VPNProxyPort+1, err)
-	}
-
-	if p.isTelegramEnabled() {
-		p.bootRecoverFromTelegram()
-	}
-
-	go p.timeSyncLoop()
-	go p.eventLogSaveLoop()
-	go p.dualRouterMonitorLoop()
-	go p.pingLoop()
-	go p.accountingLoop()
-	go p.keepaliveLoop()
-	go p.macCookieAutoLoginLoop()
-	go p.watchdogLoop()
-	go p.saveLoop()
-	go p.telegramAlertLoop()
-	go p.telegramPinLoop()
-	go p.telegramPollLoop()
-
-	if p.isTelegramEnabled() {
-		vaultLabel := "Local USB"
-		if p.vaultURL != "" {
-			vaultLabel = p.vaultURL
-		}
-		p.mu.Lock()
-		p.enqueueAlertLocked(fmt.Sprintf(
-			"🚀 DOCARA-Lite %s Started (OTA Upgrade & Auto-Rollback + Precision Ping Toggle + Live LED Monitor + PON/VoIP + Calendar Expiry)\nPortal: http://%s:%d/login\nAdmin: http://%s:%d/admin\nSNI Gatekeeper: :%d (%d domains)\nKeepalive: %s | QoS: %s\nStorage: %s (%s) [#%d]",
-			appVersion, cfg.RouterIP, cfg.ListenPort, cfg.RouterIP, cfg.ListenPort,
-			cfg.VPNProxyPort, len(p.vpnDomains),
-			formatKeepaliveLabel(cfg.KeepaliveTimeoutSec),
-			p.qosEngine, vaultLabel, p.usbStatus, p.state.MikrotikSeq,
-		))
-		p.mu.Unlock()
-		p.triggerPinUpdate()
-	}
+	p.serveSNIGatekeeper(vpnLn)
+	p.serveSpeedShaper(speedLn)
 
 	mux := http.NewServeMux()
+	// Lock-free health probe endpoint (no p.mu, no disk, no iptables, no network I/O)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok\n"))
+	})
 	// Hotspot user portal
 	mux.HandleFunc("/login", p.handleLogin)
 	mux.HandleFunc("/status", p.handleStatus)
@@ -786,10 +801,44 @@ func main() {
 		log.Printf("DOCARA-Lite %s listening on http://%s:%d (SNI :%d, Speed :%d, Vault=%s, Keepalive=%s, Cookies=%d, PID %d)",
 			appVersion, cfg.RouterIP, cfg.ListenPort, cfg.VPNProxyPort, cfg.VPNProxyPort+1,
 			p.vaultURL, formatKeepaliveLabel(cfg.KeepaliveTimeoutSec), len(p.state.Cookies), os.Getpid())
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(httpLn); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("http server error: %v", err)
 		}
 	}()
+
+	if p.isTelegramEnabled() {
+		p.bootRecoverFromTelegram()
+	}
+
+	go p.timeSyncLoop()
+	go p.eventLogSaveLoop()
+	go p.dualRouterMonitorLoop()
+	go p.pingLoop()
+	go p.accountingLoop()
+	go p.keepaliveLoop()
+	go p.macCookieAutoLoginLoop()
+	go p.watchdogLoop()
+	go p.saveLoop()
+	go p.telegramAlertLoop()
+	go p.telegramPinLoop()
+	go p.telegramPollLoop()
+
+	if p.isTelegramEnabled() {
+		vaultLabel := "Local USB"
+		if p.vaultURL != "" {
+			vaultLabel = p.vaultURL
+		}
+		p.mu.Lock()
+		p.enqueueAlertLocked(fmt.Sprintf(
+			"🚀 DOCARA-Lite %s Started (OTA Upgrade & Auto-Rollback + Precision Ping Toggle + Live LED Monitor + PON/VoIP + Calendar Expiry)\nPortal: http://%s:%d/login\nAdmin: http://%s:%d/admin\nSNI Gatekeeper: :%d (%d domains)\nKeepalive: %s | QoS: %s\nStorage: %s (%s) [#%d]",
+			appVersion, cfg.RouterIP, cfg.ListenPort, cfg.RouterIP, cfg.ListenPort,
+			cfg.VPNProxyPort, len(p.vpnDomains),
+			formatKeepaliveLabel(cfg.KeepaliveTimeoutSec),
+			p.qosEngine, vaultLabel, p.usbStatus, p.state.MikrotikSeq,
+		))
+		p.mu.Unlock()
+		p.triggerPinUpdate()
+	}
 
 	<-stop
 	log.Printf("Shutting down DOCARA-Lite %s cleanly...", appVersion)
@@ -821,10 +870,11 @@ func main() {
 	p.stateDirty = true
 	p.mtDirty = true
 	p.mtForceBoth = true
+	p.mu.Unlock()
+
 	if !p.dryRun {
 		p.cleanupIptables()
 	}
-	p.mu.Unlock()
 
 	p.flushDirtySync(true)
 	_ = p.saveEventsToVault(false)
@@ -1099,7 +1149,7 @@ func parseMikrotikContent(raw string) (*mtParsed, error) {
 	return res, nil
 }
 
-func (p *Portal) importMikrotikLocked(mp *mtParsed) int {
+func (p *Portal) importMikrotikLocked(mp *mtParsed, upMap, dnMap map[string]uint64) int {
 	if mp.Sys != "" {
 		p.state.MikrotikSys = mp.Sys
 		if v, err := strconv.ParseUint(mp.Sys, 10, 64); err == nil {
@@ -1166,7 +1216,7 @@ func (p *Portal) importMikrotikLocked(mp *mtParsed) int {
 		}
 	}
 	for _, ip := range kickIPs {
-		p.endSessionLocked(ip, "traffic limit reached", true, true)
+		p.endSessionLocked(ip, "traffic limit reached", true, upMap, dnMap)
 	}
 	return addedNew
 }
@@ -1618,7 +1668,7 @@ func (p *Portal) loadState() {
 	}
 
 	if bestMT != nil && bestMT.Seq > p.state.MikrotikSeq {
-		added := p.importMikrotikLocked(bestMT)
+		added := p.importMikrotikLocked(bestMT, nil, nil)
 		p.cfgDirty = true
 		p.stateDirty = true
 		log.Printf("Auto-imported MikroTik %s (SEQ=%d, users=%d, new=%d)",
@@ -1630,6 +1680,7 @@ func (p *Portal) loadState() {
 	}
 	needInitialFlush := p.stateDirty || p.cfgDirty || p.mtDirty
 	p.mu.Unlock()
+	p.drainFW()
 
 	if needInitialFlush {
 		p.flushDirtySync(false)
@@ -1754,7 +1805,8 @@ func (p *Portal) startSessionLocked(uname, ip, mac string) *Session {
 
 	p.activateUserExpiryOnLoginLocked(uname)
 	p.syncUserBudgetLocked(uname)
-	p.authorizeIPTablesLocked(ip, mac, uname, ucfg.VPNLock)
+	speedShaped := !ucfg.VPNLock && (ucfg.DownMbps > 0 || ucfg.UpMbps > 0)
+	p.enqueueFWAuthLocked(ip, mac, ucfg.VPNLock, speedShaped)
 	now := time.Now()
 	sess := &Session{
 		Username:    uname,
@@ -1762,7 +1814,7 @@ func (p *Portal) startSessionLocked(uname, ip, mac string) *Session {
 		MAC:         mac,
 		DeviceName:  devName,
 		VPNLock:     ucfg.VPNLock,
-		SpeedShaped: !ucfg.VPNLock && (ucfg.DownMbps > 0 || ucfg.UpMbps > 0),
+		SpeedShaped: speedShaped,
 		LoginTime:   now,
 		LastSeen:    now,
 		LastProbe:   now,
@@ -1792,7 +1844,7 @@ func (p *Portal) startSessionLocked(uname, ip, mac string) *Session {
 	return sess
 }
 
-func (p *Portal) endSessionLocked(ip, cause string, sendAlert bool, flushCounters bool) *LogoutReceipt {
+func (p *Portal) endSessionLocked(ip, cause string, sendAlert bool, upMap, dnMap map[string]uint64) *LogoutReceipt {
 	sess, ok := p.sessions[ip]
 	if !ok {
 		return nil
@@ -1800,17 +1852,12 @@ func (p *Portal) endSessionLocked(ip, cause string, sendAlert bool, flushCounter
 	uname := sess.Username
 	now := time.Now()
 
-	if flushCounters {
-		var upMap, dnMap map[string]uint64
-		if !p.dryRun && !sess.VPNLock {
-			upMap = readChainBytes("DOCARA_ACCT_UP", false)
-			dnMap = readChainBytes("DOCARA_ACCT_DN", true)
-		}
+	if upMap != nil || dnMap != nil {
 		p.applySessionDeltaLocked(sess, upMap, dnMap, now, 0)
 	}
 
 	blockDn := cause != "re-login" && cause != "ip changed"
-	p.revokeIPTablesLocked(sess.IP, sess.MAC, blockDn)
+	p.enqueueFWRevokeLocked(sess.IP, sess.MAC, blockDn)
 	p.killClientConnsLocked(sess.IP)
 	p.applySessionDeltaLocked(sess, nil, nil, now, 0)
 	delete(p.sessions, ip)
@@ -1967,7 +2014,7 @@ func (p *Portal) accountingLoop() {
 				}
 				sort.Strings(kickIPs)
 				for _, ip := range kickIPs {
-					p.endSessionLocked(ip, cause, true, false)
+					p.endSessionLocked(ip, cause, true, nil, nil)
 				}
 				log.Printf("Account stopped (%s) for %s: kicked %d device(s)", cause, uname, len(kickIPs))
 			}
@@ -2001,6 +2048,7 @@ func (p *Portal) accountingLoop() {
 		}
 		p.mu.Unlock()
 
+		p.drainFW()
 		if changed {
 			p.triggerPinUpdate()
 		}

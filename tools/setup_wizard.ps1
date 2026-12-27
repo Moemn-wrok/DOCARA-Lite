@@ -8,7 +8,7 @@ $OutDir = Join-Path $Root "generated_configs"
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
 Write-Host "====================================================" -ForegroundColor Cyan
-Write-Host "   DOCARA-Lite v7.3 - Setup Wizard (Config Builder) " -ForegroundColor Cyan
+Write-Host "   DOCARA-Lite v7.3.1 - Setup Wizard (Config Builder) " -ForegroundColor Cyan
 Write-Host "====================================================" -ForegroundColor Cyan
 
 $RouterIP = Read-Host "1) Primary Router IP (Portal) [Default: 10.0.0.1]"

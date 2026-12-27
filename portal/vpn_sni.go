@@ -20,13 +20,33 @@ import (
 )
 
 const (
-	maxTunnelsPerIP    = 256
-	maxTotalTunnels    = 1024
-	proxyIdleTimeout   = 10 * time.Minute
-	probeMaxBytes      = 24 * 1024
-	probeConnDeadline  = 6 * time.Second
-	probeMaxPerMinute  = 24
+	maxTunnelsPerIP       = 256
+	maxTotalTunnels       = 1024
+	proxyIdleTimeout      = 10 * time.Minute
+	relayWriteTimeout     = 20 * time.Second
+	relayHalfCloseTTL     = 10 * time.Second
+	clientUserTimeoutMs   = 20000 // slightly gentler for Wi-Fi jitter
+	upstreamUserTimeoutMs = 15000 // fail dead CGNAT/upstream writes in 15s
+	probeMaxBytes         = 24 * 1024
+	probeConnDeadline     = 6 * time.Second
+	probeMaxPerMinute     = 24
 )
+
+type relayResult int
+
+const (
+	relayEOF relayResult = iota
+	relayNetErr
+	relayExhausted
+)
+
+func tuneTunnelTCPConn(conn net.Conn, userTimeoutMs int) {
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetKeepAlive(true)
+		_ = tc.SetNoDelay(true)
+		applyFastTCPDeadPeerOpts(tc, userTimeoutMs)
+	}
+}
 
 var proxyBufPool = sync.Pool{
 	New: func() interface{} {
@@ -292,11 +312,7 @@ func (p *Portal) updateVPNLimiterLocked(uname string, downMbps, upMbps float64) 
 
 // --- Transparent SNI Gatekeeper (:8443) & Speed Shaper (:8444) ---
 
-func (p *Portal) startSNIGatekeeper() (net.Listener, error) {
-	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", p.cfg.VPNProxyPort))
-	if err != nil {
-		return nil, err
-	}
+func (p *Portal) serveSNIGatekeeper(ln net.Listener) {
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -306,14 +322,9 @@ func (p *Portal) startSNIGatekeeper() (net.Listener, error) {
 			go p.handleSNIConn(c)
 		}
 	}()
-	return ln, nil
 }
 
-func (p *Portal) startSpeedShaper() (net.Listener, error) {
-	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", p.cfg.VPNProxyPort+1))
-	if err != nil {
-		return nil, err
-	}
+func (p *Portal) serveSpeedShaper(ln net.Listener) {
 	go func() {
 		for {
 			c, err := ln.Accept()
@@ -323,7 +334,6 @@ func (p *Portal) startSpeedShaper() (net.Listener, error) {
 			go p.handleSpeedConn(c)
 		}
 	}()
-	return ln, nil
 }
 
 func rstClose(conn net.Conn) {
@@ -821,7 +831,7 @@ func (p *Portal) handleHTTPSConnectivityProbe(clientConn net.Conn, ip string, or
 	wg.Wait()
 }
 
-func relayCount(dst, src net.Conn, counter *atomic.Uint64, bucket *tokenBucket, budget *userQuotaBudget, halfClosed *atomic.Bool, onExhaust func()) bool {
+func relayCount(dst, src net.Conn, counter *atomic.Uint64, bucket *tokenBucket, budget *userQuotaBudget, halfClosed *atomic.Bool, onExhaust func()) relayResult {
 	bp := proxyBufPool.Get().(*[]byte)
 	fullBuf := *bp
 	defer proxyBufPool.Put(bp)
@@ -839,7 +849,7 @@ func relayCount(dst, src net.Conn, counter *atomic.Uint64, bucket *tokenBucket, 
 				if onExhaust != nil {
 					onExhaust()
 				}
-				return true
+				return relayExhausted
 			}
 			if rem < int64(sz) {
 				sz = int(rem)
@@ -848,7 +858,7 @@ func relayCount(dst, src net.Conn, counter *atomic.Uint64, bucket *tokenBucket, 
 
 		dl := proxyIdleTimeout
 		if halfClosed != nil && halfClosed.Load() {
-			dl = 10 * time.Second
+			dl = relayHalfCloseTTL
 		}
 		_ = src.SetReadDeadline(time.Now().Add(dl))
 
@@ -878,7 +888,9 @@ func relayCount(dst, src net.Conn, counter *atomic.Uint64, bucket *tokenBucket, 
 				if budget != nil {
 					budget.inFlight.Add(int64(allowed))
 				}
+				_ = dst.SetWriteDeadline(time.Now().Add(relayWriteTimeout))
 				wn, werr := dst.Write(fullBuf[:allowed])
+				_ = dst.SetWriteDeadline(time.Time{})
 				if wn > 0 {
 					counter.Add(uint64(wn))
 				}
@@ -891,9 +903,9 @@ func relayCount(dst, src net.Conn, counter *atomic.Uint64, bucket *tokenBucket, 
 				if werr != nil {
 					if hitLimit && onExhaust != nil {
 						onExhaust()
-						return true
+						return relayExhausted
 					}
-					return false
+					return relayNetErr
 				}
 			}
 
@@ -901,11 +913,14 @@ func relayCount(dst, src net.Conn, counter *atomic.Uint64, bucket *tokenBucket, 
 				if onExhaust != nil {
 					onExhaust()
 				}
-				return true
+				return relayExhausted
 			}
 		}
 		if rerr != nil {
-			return false
+			if rerr == io.EOF {
+				return relayEOF
+			}
+			return relayNetErr
 		}
 	}
 }
@@ -1005,16 +1020,8 @@ func (p *Portal) handleSNIConn(clientConn net.Conn) {
 		return
 	}
 
-	if tc, ok := clientConn.(*net.TCPConn); ok {
-		_ = tc.SetKeepAlive(true)
-		_ = tc.SetKeepAlivePeriod(30 * time.Second)
-		_ = tc.SetNoDelay(true)
-	}
-	if tc, ok := upConn.(*net.TCPConn); ok {
-		_ = tc.SetKeepAlive(true)
-		_ = tc.SetKeepAlivePeriod(30 * time.Second)
-		_ = tc.SetNoDelay(true)
-	}
+	tuneTunnelTCPConn(clientConn, clientUserTimeoutMs)
+	tuneTunnelTCPConn(upConn, upstreamUserTimeoutMs)
 
 	p.mu.Lock()
 	if curSess, stillOK := p.sessions[ip]; !stillOK || curSess != sess || !sess.VPNLock ||
@@ -1056,7 +1063,9 @@ func (p *Portal) handleSNIConn(clientConn net.Conn) {
 		}
 		budget.inFlight.Add(int64(initLen))
 	}
+	_ = upConn.SetWriteDeadline(time.Now().Add(relayWriteTimeout))
 	wn, err := upConn.Write(initialBytes)
+	_ = upConn.SetWriteDeadline(time.Time{})
 	if wn > 0 {
 		sess.ProxyUp.Add(uint64(wn))
 	}
@@ -1067,6 +1076,8 @@ func (p *Portal) handleSNIConn(clientConn net.Conn) {
 		}
 	}
 	if err != nil {
+		rstClose(clientConn)
+		rstClose(upConn)
 		return
 	}
 
@@ -1081,22 +1092,30 @@ func (p *Portal) handleSNIConn(clientConn net.Conn) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		if !relayCount(upConn, clientConn, &sess.ProxyUp, &lim.ul, budget, &halfClosed, onExhaust) {
+		switch relayCount(upConn, clientConn, &sess.ProxyUp, &lim.ul, budget, &halfClosed, onExhaust) {
+		case relayEOF:
 			halfClosed.Store(true)
 			if tc, ok := upConn.(*net.TCPConn); ok {
 				_ = tc.CloseWrite()
 			}
-			_ = upConn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			_ = upConn.SetReadDeadline(time.Now().Add(relayHalfCloseTTL))
+		case relayNetErr:
+			rstClose(clientConn)
+			rstClose(upConn)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		if !relayCount(clientConn, upConn, &sess.ProxyDn, &lim.dl, budget, &halfClosed, onExhaust) {
+		switch relayCount(clientConn, upConn, &sess.ProxyDn, &lim.dl, budget, &halfClosed, onExhaust) {
+		case relayEOF:
 			halfClosed.Store(true)
 			if tc, ok := clientConn.(*net.TCPConn); ok {
 				_ = tc.CloseWrite()
 			}
-			_ = clientConn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			_ = clientConn.SetReadDeadline(time.Now().Add(relayHalfCloseTTL))
+		case relayNetErr:
+			rstClose(clientConn)
+			rstClose(upConn)
 		}
 	}()
 	wg.Wait()
@@ -1145,16 +1164,8 @@ func (p *Portal) handleSpeedConn(clientConn net.Conn) {
 		return
 	}
 
-	if tc, ok := clientConn.(*net.TCPConn); ok {
-		_ = tc.SetKeepAlive(true)
-		_ = tc.SetKeepAlivePeriod(30 * time.Second)
-		_ = tc.SetNoDelay(true)
-	}
-	if tc, ok := upConn.(*net.TCPConn); ok {
-		_ = tc.SetKeepAlive(true)
-		_ = tc.SetKeepAlivePeriod(30 * time.Second)
-		_ = tc.SetNoDelay(true)
-	}
+	tuneTunnelTCPConn(clientConn, clientUserTimeoutMs)
+	tuneTunnelTCPConn(upConn, upstreamUserTimeoutMs)
 
 	p.mu.Lock()
 	if curSess, stillOK := p.sessions[ip]; !stillOK || curSess != sess || sess.VPNLock ||
@@ -1194,22 +1205,30 @@ func (p *Portal) handleSpeedConn(clientConn net.Conn) {
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		if !relayCount(upConn, clientConn, &sess.ProxyUp, &lim.ul, budget, &halfClosed, onExhaust) {
+		switch relayCount(upConn, clientConn, &sess.ProxyUp, &lim.ul, budget, &halfClosed, onExhaust) {
+		case relayEOF:
 			halfClosed.Store(true)
 			if tc, ok := upConn.(*net.TCPConn); ok {
 				_ = tc.CloseWrite()
 			}
-			_ = upConn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			_ = upConn.SetReadDeadline(time.Now().Add(relayHalfCloseTTL))
+		case relayNetErr:
+			rstClose(clientConn)
+			rstClose(upConn)
 		}
 	}()
 	go func() {
 		defer wg.Done()
-		if !relayCount(clientConn, upConn, &sess.ProxyDn, &lim.dl, budget, &halfClosed, onExhaust) {
+		switch relayCount(clientConn, upConn, &sess.ProxyDn, &lim.dl, budget, &halfClosed, onExhaust) {
+		case relayEOF:
 			halfClosed.Store(true)
 			if tc, ok := clientConn.(*net.TCPConn); ok {
 				_ = tc.CloseWrite()
 			}
-			_ = clientConn.SetReadDeadline(time.Now().Add(10 * time.Second))
+			_ = clientConn.SetReadDeadline(time.Now().Add(relayHalfCloseTTL))
+		case relayNetErr:
+			rstClose(clientConn)
+			rstClose(upConn)
 		}
 	}()
 	wg.Wait()

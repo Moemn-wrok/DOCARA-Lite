@@ -1392,7 +1392,7 @@ function exportPONBackup(fmt){
   } else {
     var p = d.pon || {}, o = d.optical || {}, v = d.voip || {}, t = d.tr069 || {};
     content = [
-      '=== DOCARA-Lite v7.3 — WE F670L Fiber & VoIP Backup ===',
+      '=== DOCARA-Lite v7.3.1 — WE F670L Fiber & VoIP Backup ===',
       'Captured At: ' + (d.captured_at || ''),
       '',
       '[GPON IDENTITY]',

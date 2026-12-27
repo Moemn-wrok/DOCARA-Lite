@@ -6,7 +6,7 @@ package main
 
 const adminHTMLHeadAndBody = `<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DOCARA Admin Panel v7.3</title>
+<title>DOCARA Admin Panel v7.3.1</title>
 <style>
 *{box-sizing:border-box}
 body{font-family:'Segoe UI',system-ui,sans-serif;background:#030914;background-image:radial-gradient(circle at 50% 18%,#0a2246 0%,#040d21 52%,#02050d 100%);background-attachment:fixed;color:#e2e8f0;margin:0;padding:14px}
@@ -145,7 +145,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   <div class="hdr-brand">
     {{.LogoSVG}}
     <div>
-      <h1>لوحة تحكم DOCARA-Lite <span id="app_ver">v7.3</span> <span id="hdr_clock" class="pill-pri ltr">🕒 --:--:--</span></h1>
+      <h1>لوحة تحكم DOCARA-Lite <span id="app_ver">v7.3.1</span> <span id="hdr_clock" class="pill-pri ltr">🕒 --:--:--</span></h1>
       <div class="sub">
         آخر حفظ: <span class="ltr" id="saved_at">-</span> •
         SEQ: <b class="ltr" id="mt_seq">0</b> •
@@ -226,7 +226,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 <!-- TAB 3: DUAL-ROUTER CONTROL CENTER v7.0 -->
 <div id="t_routers" class="panel">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
-    <h3 style="margin:0;color:#38bdf8">مركز التحكم الشامل في الراوترين — DOCARA v7.3</h3>
+    <h3 style="margin:0;color:#38bdf8">مركز التحكم الشامل في الراوترين — DOCARA v7.3.1</h3>
     <div class="row-btns">
       <span id="vf_auth_badge" class="pill-on">فودافون: تحكم محلي فوري ✓</span>
       <button class="b-gray" onclick="toggleAuthBox()">إعداد تلنت فودافون (لـ watchdog)</button>
@@ -851,7 +851,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   </div>
 </div>
 
-<div class="foot">Powered by DOCARA-Lite v7.3 • Created by Dr. Ahmed Reda Abdella (GPLv3)</div>
+<div class="foot">Powered by DOCARA-Lite v7.3.1 • Created by Dr. Ahmed Reda Abdella (GPLv3)</div>
 </div>
 
 <!-- USER MODAL (WITH CALENDAR EXPIRY) -->

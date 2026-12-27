@@ -134,7 +134,7 @@ func (p *Portal) isBypassMACLocked(mac string) bool {
 	return false
 }
 
-func (p *Portal) enforceSharedLimitLocked(uname, excludeIP string) {
+func (p *Portal) enforceSharedLimitLocked(uname, excludeIP string, upMap, dnMap map[string]uint64) {
 	ucfg, ok := p.usersCfg[uname]
 	if !ok || ucfg.SharedUsers <= 0 {
 		return
@@ -151,7 +151,7 @@ func (p *Portal) enforceSharedLimitLocked(uname, excludeIP string) {
 		})
 		for i := 0; i <= len(userSessions)-ucfg.SharedUsers; i++ {
 			old := userSessions[i]
-			p.endSessionLocked(old.IP, "shared-users limit", true, true)
+			p.endSessionLocked(old.IP, "shared-users limit", true, upMap, dnMap)
 		}
 	}
 }
@@ -196,6 +196,8 @@ func (p *Portal) tryHTTPCookieLogin(w http.ResponseWriter, r *http.Request, ip s
 		}
 	}
 	macUp := strings.ToUpper(strings.TrimSpace(mac))
+	p.lookupAndCacheDeviceName(macUp)
+	upMap, dnMap := p.readAcctCounters()
 
 	p.mu.Lock()
 	if sess, active := p.sessions[ip]; active {
@@ -264,15 +266,16 @@ func (p *Portal) tryHTTPCookieLogin(w http.ResponseWriter, r *http.Request, ip s
 
 	for oldIP, s := range p.sessions {
 		if strings.EqualFold(s.MAC, macUp) && oldIP != ip {
-			p.endSessionLocked(oldIP, "ip changed", false, true)
+			p.endSessionLocked(oldIP, "ip changed", false, upMap, dnMap)
 		}
 	}
-	p.enforceSharedLimitLocked(uname, ip)
+	p.enforceSharedLimitLocked(uname, ip, upMap, dnMap)
 	sess := p.startSessionLocked(uname, ip, macUp)
 	newTok := p.grantCookieLocked(uname, macUp, sess.DeviceName)
 	p.markStateDirtyLocked(true)
 	p.mu.Unlock()
 
+	p.drainFW()
 	setHotspotHTTPCookie(w, newTok)
 	p.triggerPinUpdate()
 	log.Printf("HTTP-Cookie auto-login: user=%s dev=%s ip=%s mac=%s", sess.Username, sess.DeviceName, sess.IP, sess.MAC)
@@ -348,6 +351,17 @@ func (p *Portal) keepaliveLoop() {
 
 		var flushedIPs []string
 		changed := false
+		needCounters := false
+		for _, res := range results {
+			if !res.alive {
+				needCounters = true
+				break
+			}
+		}
+		var upMap, dnMap map[string]uint64
+		if needCounters {
+			upMap, dnMap = p.readAcctCounters()
+		}
 
 		p.mu.Lock()
 		curKaSec := p.cfg.KeepaliveTimeoutSec
@@ -367,7 +381,7 @@ func (p *Portal) keepaliveLoop() {
 				idleSec := int(checkTime.Sub(curSess.LastSeen).Seconds())
 				uname := curSess.Username
 				devName := curSess.DeviceName
-				p.endSessionLocked(res.ip, "keepalive timeout", true, true)
+				p.endSessionLocked(res.ip, "keepalive timeout", true, upMap, dnMap)
 				flushedIPs = append(flushedIPs, res.ip)
 				changed = true
 				log.Printf("Keepalive timeout: user=%s dev=%s ip=%s mac=%s (offline %ds)",
@@ -380,6 +394,7 @@ func (p *Portal) keepaliveLoop() {
 		}
 		p.mu.Unlock()
 
+		p.drainFW()
 		for _, ip := range flushedIPs {
 			flushARP(ip, lanIface)
 		}
@@ -543,6 +558,11 @@ func (p *Portal) macCookieAutoLoginLoop() {
 			continue
 		}
 
+		for _, ae := range verified {
+			p.lookupAndCacheDeviceName(ae.mac)
+		}
+		upMap, dnMap := p.readAcctCounters()
+
 		loggedInAny := false
 		p.mu.Lock()
 		now, _ = p.nowUTCLocked()
@@ -572,10 +592,10 @@ func (p *Portal) macCookieAutoLoginLoop() {
 
 			for oldIP, s := range p.sessions {
 				if strings.EqualFold(s.MAC, ae.mac) && oldIP != ae.ip {
-					p.endSessionLocked(oldIP, "ip changed", false, true)
+					p.endSessionLocked(oldIP, "ip changed", false, upMap, dnMap)
 				}
 			}
-			p.enforceSharedLimitLocked(ck.Username, ae.ip)
+			p.enforceSharedLimitLocked(ck.Username, ae.ip, upMap, dnMap)
 			sess := p.startSessionLocked(ck.Username, ae.ip, ae.mac)
 			ck.ExpiresAt = computeCookieExpiry(now, ck.ExpiresAt)
 			ck.DeviceName = sess.DeviceName
@@ -588,6 +608,7 @@ func (p *Portal) macCookieAutoLoginLoop() {
 		}
 		p.mu.Unlock()
 
+		p.drainFW()
 		if loggedInAny {
 			p.triggerPinUpdate()
 		}

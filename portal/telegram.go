@@ -6,17 +6,40 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log"
 	"math"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 )
+
+var reTGBotToken = regexp.MustCompile(`/bot[^/\s"']+/`)
+
+// redactTGError masks Telegram bot tokens in Go http.Client URL errors before logging or returning.
+func redactTGError(err error) string {
+	if err == nil {
+		return ""
+	}
+	return reTGBotToken.ReplaceAllString(err.Error(), "/bot***REDACTED***/")
+}
+
+func sanitizeTGError(err error) error {
+	if err == nil {
+		return nil
+	}
+	msg := redactTGError(err)
+	if msg == err.Error() {
+		return err
+	}
+	return errors.New(msg)
+}
 
 func tgAPIBaseFor(token string) string {
 	return "https://api.telegram.org/bot" + strings.TrimSpace(token)
@@ -93,7 +116,7 @@ func (p *Portal) sendTelegramWithCreds(token string, chatID int64, text, parseMo
 	}
 	resp, err := p.tgClient.PostForm(tgAPIBaseFor(token)+"/sendMessage", form)
 	if err != nil {
-		return 0, err
+		return 0, sanitizeTGError(err)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	_ = resp.Body.Close()
@@ -125,7 +148,7 @@ func (p *Portal) testTelegramCreds(token string, chatID int64) (string, error) {
 
 	resp, err := p.tgClient.Get(tgAPIBaseFor(token) + "/getMe")
 	if err != nil {
-		return "", fmt.Errorf("فشل الاتصال بسيرفر تليجرام: %v", err)
+		return "", fmt.Errorf("فشل الاتصال بسيرفر تليجرام: %s", redactTGError(err))
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
@@ -177,7 +200,7 @@ func (p *Portal) editTelegramHTML(msgID int64, text string) error {
 
 	resp, err := p.tgClient.PostForm(tgAPIBaseFor(tok)+"/editMessageText", form)
 	if err != nil {
-		return err
+		return sanitizeTGError(err)
 	}
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	_ = resp.Body.Close()
@@ -264,6 +287,7 @@ func (p *Portal) bootRecoverFromTelegram() {
 		return
 	}
 
+	upMap, dnMap := p.readAcctCounters()
 	recovered := false
 	p.mu.Lock()
 	if pinID > 0 && (strings.Contains(pinText, "DOCARA:") || strings.Contains(pinText, "DOCARA_")) {
@@ -278,7 +302,7 @@ func (p *Portal) bootRecoverFromTelegram() {
 			saneCount := len(p.state.Users) == 0 || len(mp.Entries)*2 >= len(p.state.Users)
 			if saneCount && mp.Seq > p.state.MikrotikSeq {
 				oldSeq := p.state.MikrotikSeq
-				added := p.importMikrotikLocked(mp)
+				added := p.importMikrotikLocked(mp, upMap, dnMap)
 				p.logEventLocked("sys", "vault", "warn",
 					fmt.Sprintf("استعادة أرصدة أحدث من التليجرام (SEQ %d > USB %d)", mp.Seq, oldSeq),
 					fmt.Sprintf("حسابات مستعادة: %d | جديدة: %d", len(mp.Entries), added))
@@ -296,6 +320,7 @@ func (p *Portal) bootRecoverFromTelegram() {
 	}
 	needFlush := recovered || p.stateDirty
 	p.mu.Unlock()
+	p.drainFW()
 
 	if needFlush {
 		p.flushDirtySync(false)
@@ -430,7 +455,7 @@ func (p *Portal) buildLogoutAlertLocked(rec *LogoutReceipt, stillOnline int) str
 
 // --- Live Pinned Dashboard Builder (v7.0 with Calendar Expiry + WiFi Signal + Cairo Time) ---
 
-func (p *Portal) buildPinnedDashboardLocked() (htmlText, stateSig, devSig string, nextSeq int64) {
+func (p *Portal) buildPinnedDashboardLocked(freeMB uint64, upStr string) (htmlText, stateSig, devSig string, nextSeq int64) {
 	var ordered []string
 	seen := make(map[string]bool)
 	for _, uname := range p.state.UserOrder {
@@ -635,8 +660,6 @@ func (p *Portal) buildPinnedDashboardLocked() (htmlText, stateSig, devSig string
 	gUsedSum := mUsedSum + pUsedSum
 	gRemSum := mRemSum + pRemSum
 
-	freeMB := getSystemMemFreeMB()
-	upStr := getSystemUptime()
 	syncTime := p.nowCairoLocked().Format("15:04:05")
 
 	sysHdr := fmt.Sprintf(
@@ -714,12 +737,14 @@ func (p *Portal) syncPinnedMessageNow(force bool) error {
 		p.mu.Unlock()
 	}
 
+	freeMB := getSystemMemFreeMB()
+	upStr := getSystemUptime()
 	p.mu.Lock()
 	if !p.isTelegramEnabledLocked() {
 		p.mu.Unlock()
 		return nil
 	}
-	fullMsg, stateSig, devSig, nextSeq := p.buildPinnedDashboardLocked()
+	fullMsg, stateSig, devSig, nextSeq := p.buildPinnedDashboardLocked(freeMB, upStr)
 	pinID := p.state.PinMsgID
 	due := force || pinID == 0 || devSig != p.lastPinDevSig ||
 		(stateSig != p.lastPinSig && time.Since(p.lastPinTime) >= time.Duration(p.cfg.PinIntervalSec)*time.Second) ||
@@ -750,7 +775,7 @@ func (p *Portal) syncPinnedMessageNow(force bool) error {
 		if strings.Contains(lowErr, "message to edit not found") || strings.Contains(lowErr, "message_id_invalid") {
 			pinID = 0
 		} else {
-			log.Printf("edit pinned message error: %v", err)
+			log.Printf("edit pinned message error: %s", redactTGError(err))
 			p.mu.Lock()
 			p.pinFailCnt++
 			fails := p.pinFailCnt
@@ -771,8 +796,8 @@ func (p *Portal) syncPinnedMessageNow(force bool) error {
 
 	newID, err := p.sendTelegramRaw(fullMsg, "HTML")
 	if err != nil {
-		log.Printf("create pinned message error: %v", err)
-		return err
+		log.Printf("create pinned message error: %s", redactTGError(err))
+		return sanitizeTGError(err)
 	}
 	p.pinTelegramMessage(newID)
 	p.mu.Lock()
@@ -813,7 +838,7 @@ func (p *Portal) telegramAlertLoop() {
 			p.mu.Unlock()
 
 			if _, err := p.sendTelegramRaw(msg, ""); err != nil {
-				log.Printf("telegram alert retry in 5s: %v", err)
+				log.Printf("telegram alert retry in 5s: %s", redactTGError(err))
 				time.Sleep(5 * time.Second)
 				break
 			}
@@ -846,6 +871,7 @@ func (p *Portal) telegramPinLoop() {
 }
 
 func (p *Portal) buildStatusReport() string {
+	freeMB := getSystemMemFreeMB()
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -874,7 +900,7 @@ func (p *Portal) buildStatusReport() string {
 		pingPart = " | 🏓 " + p.pingStr
 	}
 	sb.WriteString(fmt.Sprintf("🕒 Cairo: %s%s | CPU %d%% | RAM %dMB\n",
-		p.nowCairoLocked().Format("2006-01-02 15:04:05"), pingPart, p.cpuPercent, getSystemMemFreeMB()))
+		p.nowCairoLocked().Format("2006-01-02 15:04:05"), pingPart, p.cpuPercent, freeMB))
 	sb.WriteString("========================\n")
 	for _, n := range names {
 		u := p.state.Users[n]
@@ -1290,6 +1316,10 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 		}
 		uname := parts[1]
 		dis := baseCmd == "/disable"
+		var upMap, dnMap map[string]uint64
+		if dis {
+			upMap, dnMap = p.readAcctCounters()
+		}
 		p.mu.Lock()
 		ucfg, ok := p.usersCfg[uname]
 		if !ok {
@@ -1308,7 +1338,7 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 				}
 			}
 			for _, ip := range ips {
-				p.endSessionLocked(ip, "user disabled", true, true)
+				p.endSessionLocked(ip, "user disabled", true, upMap, dnMap)
 				kicked++
 			}
 			p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("تعطيل الحساب عبر تليجرام: %s", uname), fmt.Sprintf("فصل %d جهاز", kicked))
@@ -1318,6 +1348,7 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 		p.markConfigDirtyLocked(false)
 		p.markStateDirtyLocked(true)
 		p.mu.Unlock()
+		p.drainFW()
 		p.triggerPinUpdate()
 		if dis {
 			_, _ = p.sendTelegramRaw(fmt.Sprintf("⏸️ تم تعطيل الحساب %s (فصل %d جهاز).", uname, kicked), "")
@@ -1335,6 +1366,7 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 			return
 		}
 		var newQuota uint64
+		upMap, dnMap := p.readAcctCounters()
 		p.mu.Lock()
 		u, ok := p.state.Users[parts[1]]
 		if ok {
@@ -1359,7 +1391,7 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 					}
 				}
 				for _, ip := range kickIPs {
-					p.endSessionLocked(ip, "traffic limit reached", true, true)
+					p.endSessionLocked(ip, "traffic limit reached", true, upMap, dnMap)
 				}
 			}
 			p.logEventLocked("vf", "portal", "ok", fmt.Sprintf("تعديل باقة %s عبر تليجرام (%+.2f GB)", parts[1], gb), "")
@@ -1367,6 +1399,7 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 			p.markStateDirtyLocked(true)
 		}
 		p.mu.Unlock()
+		p.drainFW()
 		if !ok {
 			_, _ = p.sendTelegramRaw("User not found: "+parts[1], "")
 			return
@@ -1404,9 +1437,10 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 		}
 		tgt := parts[1]
 		count := 0
+		upMap, dnMap := p.readAcctCounters()
 		p.mu.Lock()
 		if _, ok := p.sessions[tgt]; ok {
-			if p.endSessionLocked(tgt, "telegram kick", true, true) != nil {
+			if p.endSessionLocked(tgt, "telegram kick", true, upMap, dnMap) != nil {
 				count = 1
 			}
 		} else {
@@ -1417,13 +1451,14 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 				}
 			}
 			for _, ip := range ips {
-				p.endSessionLocked(ip, "telegram kick", true, true)
+				p.endSessionLocked(ip, "telegram kick", true, upMap, dnMap)
 				count++
 			}
 			p.eraseCookiesByUserLocked(tgt)
 		}
 		p.markStateDirtyLocked(true)
 		p.mu.Unlock()
+		p.drainFW()
 		if count > 0 {
 			p.triggerPinUpdate()
 		}
@@ -1439,15 +1474,17 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 			return
 		}
 		enable := mode == "on"
+		upMap, dnMap := p.readAcctCounters()
 		p.mu.Lock()
 		ucfg, ok := p.usersCfg[parts[1]]
 		if ok {
 			ucfg.VPNLock = enable
 			p.usersCfg[parts[1]] = ucfg
-			p.applyUserVPNLockLiveLocked(parts[1], enable)
+			p.applyUserVPNLockLiveLocked(parts[1], enable, upMap, dnMap)
 			p.markConfigDirtyLocked(true)
 		}
 		p.mu.Unlock()
+		p.drainFW()
 		if !ok {
 			_, _ = p.sendTelegramRaw("User not found: "+parts[1], "")
 			return
@@ -1465,16 +1502,18 @@ func (p *Portal) handleTelegramCmd(cmd string) {
 			_, _ = p.sendTelegramRaw("Invalid speed values", "")
 			return
 		}
+		upMap, dnMap := p.readAcctCounters()
 		p.mu.Lock()
 		ucfg, ok := p.usersCfg[parts[1]]
 		if ok {
 			ucfg.DownMbps = dn
 			ucfg.UpMbps = up
 			p.usersCfg[parts[1]] = ucfg
-			p.syncUserQoSLocked(parts[1])
+			p.syncUserQoSLocked(parts[1], upMap, dnMap)
 			p.markConfigDirtyLocked(true)
 		}
 		p.mu.Unlock()
+		p.drainFW()
 		if !ok {
 			_, _ = p.sendTelegramRaw("User not found: "+parts[1], "")
 			return

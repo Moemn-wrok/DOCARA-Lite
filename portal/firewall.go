@@ -30,9 +30,45 @@ import (
 var defaultKnownDevices = map[string]string{}
 
 const (
-	dnBlockTTL  = 3 * time.Minute
-	maxLogBytes = 512 * 1024
+	dnBlockTTL         = 3 * time.Minute
+	maxLogBytes        = 512 * 1024
+	hostLookupCooldown = 2 * time.Minute
 )
+
+type fwActionKind int
+
+const (
+	fwAuth fwActionKind = iota
+	fwRevoke
+	fwClearDnBlock
+	fwReapply
+)
+
+type fwAction struct {
+	seq         uint64
+	kind        fwActionKind
+	ip          string
+	mac         string
+	vpnLock     bool
+	speedShaped bool
+	blockDn     bool
+}
+
+type fwSessionSnap struct {
+	ip          string
+	mac         string
+	vpnLock     bool
+	speedShaped bool
+}
+
+type fwSetupSnap struct {
+	lan          string
+	routerIP     string
+	listenPort   int
+	vpnProxyPort int
+	bypassMACs   []string
+	sessions     []fwSessionSnap
+}
 
 func runCmd(bin string, args ...string) (string, error) {
 	cmd := exec.Command(bin, args...)
@@ -480,6 +516,69 @@ func extractXMLVal(line string) string {
 	return strings.TrimSpace(rest[:j])
 }
 
+// lookupAndCacheDeviceName resolves a MAC hostname outside p.mu.Lock() (with negative caching)
+// so sendcmd subprocesses never stall HTTP, accounting, or VPN/SNI goroutines.
+func (p *Portal) lookupAndCacheDeviceName(mac string) string {
+	m := strings.ToUpper(strings.TrimSpace(mac))
+	if m == "" || m == "00:00:00:00:00:00" {
+		return ""
+	}
+	now := time.Now()
+	p.mu.Lock()
+	if n, ok := p.devNames[m]; ok && n != "" {
+		p.mu.Unlock()
+		return n
+	}
+	if p.dhcpHosts != nil {
+		if n, ok := p.dhcpHosts[m]; ok && n != "" && n != "Unknown" {
+			p.devNames[m] = n
+			p.mu.Unlock()
+			return n
+		}
+	}
+	if p.dryRun {
+		p.mu.Unlock()
+		return ""
+	}
+	if p.hostLookupTried == nil {
+		p.hostLookupTried = make(map[string]time.Time)
+	}
+	if last, ok := p.hostLookupTried[m]; ok && now.Sub(last) < hostLookupCooldown {
+		p.mu.Unlock()
+		return ""
+	}
+	if len(p.hostLookupTried) > 256 {
+		for k, t := range p.hostLookupTried {
+			if now.Sub(t) >= hostLookupCooldown {
+				delete(p.hostLookupTried, k)
+			}
+		}
+	}
+	p.hostLookupTried[m] = now
+	p.mu.Unlock()
+
+	n := lookupZTEHostnameByMAC(m)
+	if n == "" || n == "Unknown" {
+		return ""
+	}
+	p.mu.Lock()
+	if _, exists := p.devNames[m]; !exists {
+		p.devNames[m] = n
+	}
+	for _, s := range p.sessions {
+		if strings.EqualFold(s.MAC, m) && (s.DeviceName == "" || s.DeviceName == s.Username || s.DeviceName == "Unknown") {
+			s.DeviceName = n
+		}
+	}
+	if ck, ok := p.state.Cookies[m]; ok && ck != nil && (ck.DeviceName == "" || ck.DeviceName == ck.Username || ck.DeviceName == "Unknown") {
+		ck.DeviceName = n
+		p.stateDirty = true
+	}
+	p.mu.Unlock()
+	return n
+}
+
+// Pure in-memory lookup only: never executes sendcmd or disk I/O while p.mu is held.
 func (p *Portal) resolveDeviceNameLocked(mac, fallbackUser string) string {
 	m := strings.ToUpper(strings.TrimSpace(mac))
 	if n, ok := p.devNames[m]; ok && n != "" {
@@ -491,22 +590,179 @@ func (p *Portal) resolveDeviceNameLocked(mac, fallbackUser string) string {
 			return n
 		}
 	}
-	if !p.dryRun {
-		if n := lookupZTEHostnameByMAC(m); n != "" && n != "Unknown" {
-			p.devNames[m] = n
-			return n
-		}
-	}
 	if fallbackUser != "" {
 		return fallbackUser
 	}
 	return "Unknown"
 }
 
-// --- iptables Setup & Precision Session Hooks ---
+// --- iptables Setup & Serialized Out-of-Lock Queue Engine ---
+
+func (p *Portal) readAcctCounters() (upMap, dnMap map[string]uint64) {
+	if p.dryRun {
+		return nil, nil
+	}
+	p.mu.Lock()
+	hasDirect := false
+	for _, s := range p.sessions {
+		if !s.VPNLock {
+			hasDirect = true
+			break
+		}
+	}
+	p.mu.Unlock()
+	if !hasDirect {
+		return nil, nil
+	}
+	upMap = readChainBytes("DOCARA_ACCT_UP", false)
+	dnMap = readChainBytes("DOCARA_ACCT_DN", true)
+	return upMap, dnMap
+}
+
+func (p *Portal) snapshotFWConfigLocked(includeSessions bool) fwSetupSnap {
+	bypass := make([]string, len(p.cfg.BypassMACs))
+	copy(bypass, p.cfg.BypassMACs)
+	snap := fwSetupSnap{
+		lan:          p.cfg.LanIface,
+		routerIP:     p.cfg.RouterIP,
+		listenPort:   p.cfg.ListenPort,
+		vpnProxyPort: p.cfg.VPNProxyPort,
+		bypassMACs:   bypass,
+	}
+	if includeSessions {
+		snap.sessions = make([]fwSessionSnap, 0, len(p.sessions))
+		for _, s := range p.sessions {
+			snap.sessions = append(snap.sessions, fwSessionSnap{
+				ip:          s.IP,
+				mac:         s.MAC,
+				vpnLock:     s.VPNLock,
+				speedShaped: s.SpeedShaped,
+			})
+		}
+	}
+	return snap
+}
+
+func (p *Portal) enqueueFWAuthLocked(ip, mac string, vpnLock, speedShaped bool) {
+	delete(p.blockedDnIPs, ip)
+	if p.dryRun {
+		return
+	}
+	p.fwSeq++
+	p.fwQueue = append(p.fwQueue, fwAction{
+		seq:         p.fwSeq,
+		kind:        fwAuth,
+		ip:          ip,
+		mac:         mac,
+		vpnLock:     vpnLock,
+		speedShaped: speedShaped,
+	})
+}
+
+func (p *Portal) enqueueFWRevokeLocked(ip, mac string, blockDownload bool) {
+	if blockDownload {
+		if p.blockedDnIPs == nil {
+			p.blockedDnIPs = make(map[string]time.Time)
+		}
+		p.blockedDnIPs[ip] = time.Now()
+	} else {
+		delete(p.blockedDnIPs, ip)
+	}
+	if p.dryRun {
+		return
+	}
+	p.fwSeq++
+	p.fwQueue = append(p.fwQueue, fwAction{
+		seq:     p.fwSeq,
+		kind:    fwRevoke,
+		ip:      ip,
+		mac:     mac,
+		blockDn: blockDownload,
+	})
+}
+
+func (p *Portal) enqueueFWClearDnBlockLocked(ip string) {
+	delete(p.blockedDnIPs, ip)
+	if p.dryRun || ip == "" {
+		return
+	}
+	p.fwSeq++
+	p.fwQueue = append(p.fwQueue, fwAction{
+		seq:  p.fwSeq,
+		kind: fwClearDnBlock,
+		ip:   ip,
+	})
+}
+
+func (p *Portal) enqueueFWReapplyLocked() {
+	if p.dryRun {
+		return
+	}
+	p.fwSeq++
+	p.fwQueue = append(p.fwQueue, fwAction{
+		seq:  p.fwSeq,
+		kind: fwReapply,
+	})
+}
+
+// drainFW executes queued iptables actions strictly in FIFO order under p.fwMu
+// while p.mu is unlocked, preventing subprocess stalls across HTTP/VPN goroutines.
+func (p *Portal) drainFW() {
+	if p.dryRun {
+		return
+	}
+	p.fwMu.Lock()
+	defer p.fwMu.Unlock()
+
+	for {
+		p.mu.Lock()
+		if len(p.fwQueue) == 0 {
+			p.mu.Unlock()
+			return
+		}
+		act := p.fwQueue[0]
+		p.fwQueue = p.fwQueue[1:]
+		snap := p.snapshotFWConfigLocked(act.kind == fwReapply)
+		p.mu.Unlock()
+
+		switch act.kind {
+		case fwAuth:
+			p.authorizeIPTablesFW(snap, act.ip, act.mac, act.vpnLock, act.speedShaped)
+		case fwRevoke:
+			p.revokeIPTablesFW(snap, act.ip, act.mac, act.blockDn)
+		case fwClearDnBlock:
+			delIPTAll("-D", "DOCARA_FWD_DN", "-d", act.ip, "-j", "DROP")
+		case fwReapply:
+			if err := p.setupIptablesFW(snap); err == nil {
+				p.mu.Lock()
+				p.blockedDnIPs = make(map[string]time.Time)
+				for _, ss := range snap.sessions {
+					if s := p.sessions[ss.ip]; s != nil && strings.EqualFold(s.MAC, ss.mac) {
+						s.LastIPTUp = 0
+						s.LastIPTDn = 0
+					}
+				}
+				p.mu.Unlock()
+				for _, ss := range snap.sessions {
+					p.authorizeIPTablesFW(snap, ss.ip, ss.mac, ss.vpnLock, ss.speedShaped)
+				}
+			}
+		}
+	}
+}
 
 func (p *Portal) cleanupIptables() {
+	p.mu.Lock()
 	lan := p.cfg.LanIface
+	p.fwQueue = nil
+	p.mu.Unlock()
+
+	p.fwMu.Lock()
+	defer p.fwMu.Unlock()
+	p.cleanupIptablesFW(lan)
+}
+
+func (p *Portal) cleanupIptablesFW(lan string) {
 	delIPTAll("-D", "INPUT", "-i", lan, "-j", "DOCARA_IN")
 	_, _ = runIPT("-F", "DOCARA_IN")
 	_, _ = runIPT("-X", "DOCARA_IN")
@@ -529,13 +785,23 @@ func (p *Portal) cleanupIptables() {
 }
 
 func (p *Portal) setupIptables() error {
-	p.cleanupIptables()
+	p.mu.Lock()
+	snap := p.snapshotFWConfigLocked(false)
 	p.blockedDnIPs = make(map[string]time.Time)
+	p.mu.Unlock()
 
-	lan := p.cfg.LanIface
-	port := strconv.Itoa(p.cfg.ListenPort)
-	vpnPort := strconv.Itoa(p.cfg.VPNProxyPort)
-	speedPort := strconv.Itoa(p.cfg.VPNProxyPort + 1)
+	p.fwMu.Lock()
+	defer p.fwMu.Unlock()
+	return p.setupIptablesFW(snap)
+}
+
+func (p *Portal) setupIptablesFW(snap fwSetupSnap) error {
+	p.cleanupIptablesFW(snap.lan)
+
+	lan := snap.lan
+	port := strconv.Itoa(snap.listenPort)
+	vpnPort := strconv.Itoa(snap.vpnProxyPort)
+	speedPort := strconv.Itoa(snap.vpnProxyPort + 1)
 
 	_, _ = runIPT("-N", "DOCARA_IN")
 	_, _ = runIPT("-A", "DOCARA_IN", "-p", "tcp", "--dport", port, "-j", "ACCEPT")
@@ -547,10 +813,10 @@ func (p *Portal) setupIptables() error {
 		return fmt.Errorf("create DOCARA_NAT: %v (%s)", err, out)
 	}
 	natIdx := 1
-	if _, err := runIPT("-t", "nat", "-A", "DOCARA_NAT", "-d", p.cfg.RouterIP, "-j", "RETURN"); err == nil {
+	if _, err := runIPT("-t", "nat", "-A", "DOCARA_NAT", "-d", snap.routerIP, "-j", "RETURN"); err == nil {
 		natIdx++
 	}
-	if lanSub := getLANSubnet24(p.cfg.RouterIP); lanSub != "" {
+	if lanSub := getLANSubnet24(snap.routerIP); lanSub != "" {
 		if _, err := runIPT("-t", "nat", "-A", "DOCARA_NAT", "-d", lanSub, "-j", "RETURN"); err == nil {
 			natIdx++
 		}
@@ -559,7 +825,7 @@ func (p *Portal) setupIptables() error {
 		natIdx++
 	}
 	seenNatBypass := make(map[string]bool)
-	for _, mac := range p.cfg.BypassMACs {
+	for _, mac := range snap.bypassMACs {
 		mac = strings.ToUpper(strings.TrimSpace(mac))
 		if mac != "" && !seenNatBypass[mac] {
 			seenNatBypass[mac] = true
@@ -588,7 +854,7 @@ func (p *Portal) setupIptables() error {
 		fwdIdx++
 	}
 	seenFwdBypass := make(map[string]bool)
-	for _, mac := range p.cfg.BypassMACs {
+	for _, mac := range snap.bypassMACs {
 		mac = strings.ToUpper(strings.TrimSpace(mac))
 		if mac != "" && !seenFwdBypass[mac] {
 			seenFwdBypass[mac] = true
@@ -617,15 +883,6 @@ func (p *Portal) setupIptables() error {
 	return nil
 }
 
-func (p *Portal) clearDownloadBlockLocked(ip string) {
-	if p.dryRun || ip == "" {
-		delete(p.blockedDnIPs, ip)
-		return
-	}
-	delIPTAll("-D", "DOCARA_FWD_DN", "-d", ip, "-j", "DROP")
-	delete(p.blockedDnIPs, ip)
-}
-
 func (p *Portal) cleanupExpiredDownloadBlocksLocked(bypassIPs map[string]bool) {
 	if p.dryRun || len(p.blockedDnIPs) == 0 {
 		return
@@ -637,21 +894,19 @@ func (p *Portal) cleanupExpiredDownloadBlocksLocked(bypassIPs map[string]bool) {
 			continue
 		}
 		if (bypassIPs != nil && bypassIPs[ip]) || now.Sub(since) >= dnBlockTTL {
-			p.clearDownloadBlockLocked(ip)
+			p.enqueueFWClearDnBlockLocked(ip)
 		}
 	}
 }
 
-func (p *Portal) authorizeIPTablesLocked(ip, mac, uname string, vpnLock bool) {
+func (p *Portal) authorizeIPTablesFW(snap fwSetupSnap, ip, mac string, vpnLock, speedShaped bool) {
 	if p.dryRun {
 		return
 	}
-	p.revokeIPTablesLocked(ip, mac, false)
+	p.revokeIPTablesFW(snap, ip, mac, false)
 
-	ucfg := p.usersCfg[uname]
-	speedShaped := !vpnLock && (ucfg.DownMbps > 0 || ucfg.UpMbps > 0)
-	vpnPort := strconv.Itoa(p.cfg.VPNProxyPort)
-	speedPort := strconv.Itoa(p.cfg.VPNProxyPort + 1)
+	vpnPort := strconv.Itoa(snap.vpnProxyPort)
+	speedPort := strconv.Itoa(snap.vpnProxyPort + 1)
 
 	natIdx := p.natInsertIdx
 	if natIdx < 1 {
@@ -685,12 +940,12 @@ func (p *Portal) authorizeIPTablesLocked(ip, mac, uname string, vpnLock bool) {
 	}
 }
 
-func (p *Portal) revokeIPTablesLocked(ip, mac string, blockDownload bool) {
+func (p *Portal) revokeIPTablesFW(snap fwSetupSnap, ip, mac string, blockDownload bool) {
 	if p.dryRun {
 		return
 	}
-	vpnPort := strconv.Itoa(p.cfg.VPNProxyPort)
-	speedPort := strconv.Itoa(p.cfg.VPNProxyPort + 1)
+	vpnPort := strconv.Itoa(snap.vpnProxyPort)
+	speedPort := strconv.Itoa(snap.vpnProxyPort + 1)
 
 	natRules := [][]string{
 		{"-t", "nat", "-D", "DOCARA_NAT", "-s", ip, "-m", "mac", "--mac-source", mac, "-j", "RETURN"},
@@ -720,12 +975,6 @@ func (p *Portal) revokeIPTablesLocked(ip, mac string, blockDownload bool) {
 
 	if blockDownload {
 		_, _ = runIPT("-I", "DOCARA_FWD_DN", "3", "-d", ip, "-j", "DROP")
-		if p.blockedDnIPs == nil {
-			p.blockedDnIPs = make(map[string]time.Time)
-		}
-		p.blockedDnIPs[ip] = time.Now()
-	} else {
-		delete(p.blockedDnIPs, ip)
 	}
 
 	acctRules := [][]string{
@@ -738,40 +987,27 @@ func (p *Portal) revokeIPTablesLocked(ip, mac string, blockDownload bool) {
 	}
 }
 
-func (p *Portal) reapplyFirewallLocked() {
-	if p.dryRun {
-		return
-	}
-	if err := p.setupIptables(); err == nil {
-		for _, s := range p.sessions {
-			s.LastIPTUp = 0
-			s.LastIPTDn = 0
-			p.authorizeIPTablesLocked(s.IP, s.MAC, s.Username, s.VPNLock)
-		}
-	}
-}
-
 // --- Unified Go Token-Bucket QoS & Live Policy Sync Engine ---
 
 func (p *Portal) initQoS() {
+	var wan string
+	if !p.dryRun {
+		wan = p.detectWANIface()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.initQoSLocked()
-}
-
-func (p *Portal) initQoSLocked() {
 	if p.dryRun {
 		p.qosEngine = "dry-run"
 		return
 	}
-	p.wanIface = p.detectWANIface()
+	p.wanIface = wan
 	p.qosEngine = fmt.Sprintf("Go-Shaper (:%d VPN | :%d Speed)", p.cfg.VPNProxyPort, p.cfg.VPNProxyPort+1)
 	for uname, ucfg := range p.usersCfg {
 		p.updateVPNLimiterLocked(uname, ucfg.DownMbps, ucfg.UpMbps)
 	}
 }
 
-func (p *Portal) syncUserPolicyLocked(uname string) {
+func (p *Portal) syncUserPolicyLocked(uname string, upMap, dnMap map[string]uint64) {
 	ucfg, ok := p.usersCfg[uname]
 	if !ok {
 		return
@@ -789,33 +1025,28 @@ func (p *Portal) syncUserPolicyLocked(uname string) {
 		return
 	}
 
-	var upMap, dnMap map[string]uint64
-	if !p.dryRun {
-		upMap = readChainBytes("DOCARA_ACCT_UP", false)
-		dnMap = readChainBytes("DOCARA_ACCT_DN", true)
-	}
 	now := time.Now()
 	for _, s := range needSwap {
 		if p.sessions[s.IP] != s {
 			continue
 		}
 		if p.applySessionDeltaLocked(s, upMap, dnMap, now, 0) {
-			p.endSessionLocked(s.IP, "traffic limit reached", true, false)
+			p.endSessionLocked(s.IP, "traffic limit reached", true, nil, nil)
 			continue
 		}
-		p.revokeIPTablesLocked(s.IP, s.MAC, false)
+		p.enqueueFWRevokeLocked(s.IP, s.MAC, false)
 		p.killClientConnsLocked(s.IP)
 		s.VPNLock = ucfg.VPNLock
 		s.SpeedShaped = wantShaped
 		s.LastIPTUp = 0
 		s.LastIPTDn = 0
-		p.authorizeIPTablesLocked(s.IP, s.MAC, s.Username, s.VPNLock)
+		p.enqueueFWAuthLocked(s.IP, s.MAC, s.VPNLock, s.SpeedShaped)
 	}
 	p.syncUserBudgetLocked(uname)
 }
 
-func (p *Portal) syncUserQoSLocked(uname string) {
-	p.syncUserPolicyLocked(uname)
+func (p *Portal) syncUserQoSLocked(uname string, upMap, dnMap map[string]uint64) {
+	p.syncUserPolicyLocked(uname, upMap, dnMap)
 }
 
 // --- Watchdog, Log Rotation & Telemetry ---
@@ -894,9 +1125,10 @@ func (p *Portal) watchdogLoop() {
 			!sliceHas(natTop, "DOCARA_NAT") {
 			log.Println("Watchdog: iptables top hooks missing or displaced, restoring chains and active sessions...")
 			p.mu.Lock()
-			p.reapplyFirewallLocked()
+			p.enqueueFWReapplyLocked()
 			p.logEventLocked("vf", "firewall", "warn", "إعادة ترتيب قواعد الفايروول تلقائياً", "تم اكتشاف إزاحة سلاسل DOCARA واستعادتها للأولوية الأولى")
 			p.mu.Unlock()
+			p.drainFW()
 			continue
 		}
 
@@ -904,6 +1136,7 @@ func (p *Portal) watchdogLoop() {
 		p.mu.Lock()
 		p.cleanupExpiredDownloadBlocksLocked(bypassIPs)
 		p.mu.Unlock()
+		p.drainFW()
 	}
 }
 

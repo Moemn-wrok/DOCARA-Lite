@@ -230,8 +230,8 @@ func formatIdleSec(sec int) string {
 	return fmt.Sprintf("%dm %ds", sec/60, sec%60)
 }
 
-func (p *Portal) applyUserVPNLockLiveLocked(uname string, _ bool) {
-	p.syncUserPolicyLocked(uname)
+func (p *Portal) applyUserVPNLockLiveLocked(uname string, _ bool, upMap, dnMap map[string]uint64) {
+	p.syncUserPolicyLocked(uname, upMap, dnMap)
 }
 
 func (p *Portal) hasMatchingSession(ip string) bool {
@@ -240,17 +240,32 @@ func (p *Portal) hasMatchingSession(ip string) bool {
 		curMAC = lookupMAC(ip)
 	}
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	sess, ok := p.sessions[ip]
 	if !ok {
+		p.mu.Unlock()
 		return false
 	}
 	if curMAC != "" && !strings.EqualFold(sess.MAC, curMAC) {
-		p.endSessionLocked(ip, "ip changed", false, true)
-		p.markStateDirtyLocked(true)
+		p.mu.Unlock()
+		upMap, dnMap := p.readAcctCounters()
+		p.mu.Lock()
+		if cur, still := p.sessions[ip]; still && !strings.EqualFold(cur.MAC, curMAC) {
+			p.endSessionLocked(ip, "ip changed", false, upMap, dnMap)
+			p.markStateDirtyLocked(true)
+			p.mu.Unlock()
+			p.drainFW()
+			return false
+		}
+		if cur, still := p.sessions[ip]; still {
+			cur.LastSeen = time.Now()
+			p.mu.Unlock()
+			return true
+		}
+		p.mu.Unlock()
 		return false
 	}
 	sess.LastSeen = time.Now()
+	p.mu.Unlock()
 	return true
 }
 
@@ -406,6 +421,8 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	aSeq, aOK, bSeq, bOK := p.readMikrotikUSBInfo()
 	vfLedOn, vfLedActive, vfLedTotal := p.readLocalVFLedStatus()
+	freeMB := getSystemMemFreeMB()
+	sysUptime := getSystemUptime()
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -594,8 +611,8 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"wan_rx":                 formatRateBits(p.wanRxBps),
 		"wan_tx":                 formatRateBits(p.wanTxBps),
 		"cpu_percent":            p.cpuPercent,
-		"free_ram_mb":            getSystemMemFreeMB(),
-		"sys_uptime":             getSystemUptime(),
+		"free_ram_mb":            freeMB,
+		"sys_uptime":             sysUptime,
 		"ping_str":               p.pingStr,
 		"usb_status":             p.usbStatus,
 		"pin_msg_id":             p.state.PinMsgID,
@@ -802,6 +819,7 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 		durSec = 0
 	}
 
+	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
 	oldCfg, existed := p.usersCfg[req.Username]
 	pass := req.Password
@@ -884,10 +902,10 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, ip := range ips {
-			p.endSessionLocked(ip, cause, true, true)
+			p.endSessionLocked(ip, cause, true, upMap, dnMap)
 		}
 	} else {
-		p.syncUserPolicyLocked(req.Username)
+		p.syncUserPolicyLocked(req.Username, upMap, dnMap)
 	}
 
 	actWord := "تعديل"
@@ -908,6 +926,7 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 	p.markStateDirtyLocked(true)
 	p.mu.Unlock()
 
+	p.drainFW()
 	p.triggerPinUpdate()
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "تم حفظ الحساب وتطبيق الصلاحية والسرعة والفايروول فوراً"})
 }
@@ -933,6 +952,7 @@ func (p *Portal) handleAdminUserExtend(w http.ResponseWriter, r *http.Request) {
 		mode = "extend"
 	}
 	addSec := int64(math.Round(req.AddDays*86400.0 + req.AddHours*3600.0))
+	upMap, dnMap := p.readAcctCounters()
 
 	p.mu.Lock()
 	ucfg, okCfg := p.usersCfg[uname]
@@ -1021,7 +1041,7 @@ func (p *Portal) handleAdminUserExtend(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, ip := range ips {
-			p.endSessionLocked(ip, "subscription expired", true, true)
+			p.endSessionLocked(ip, "subscription expired", true, upMap, dnMap)
 		}
 	}
 
@@ -1030,6 +1050,7 @@ func (p *Portal) handleAdminUserExtend(w http.ResponseWriter, r *http.Request) {
 	p.markStateDirtyLocked(true)
 	p.mu.Unlock()
 
+	p.drainFW()
 	p.triggerPinUpdate()
 	writeJSON(w, http.StatusOK, map[string]string{"ok": msg})
 }
@@ -1047,6 +1068,7 @@ func (p *Portal) handleAdminUserToggle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uname := strings.TrimSpace(req.Username)
+	upMap, dnMap := p.readAcctCounters()
 
 	p.mu.Lock()
 	ucfg, ok := p.usersCfg[uname]
@@ -1072,7 +1094,7 @@ func (p *Portal) handleAdminUserToggle(w http.ResponseWriter, r *http.Request) {
 		}
 		sort.Strings(kicks)
 		for _, ip := range kicks {
-			p.endSessionLocked(ip, "user disabled", true, true)
+			p.endSessionLocked(ip, "user disabled", true, upMap, dnMap)
 			kicked++
 		}
 		p.logEventLocked("vf", "portal", "warn",
@@ -1087,6 +1109,7 @@ func (p *Portal) handleAdminUserToggle(w http.ResponseWriter, r *http.Request) {
 	p.markStateDirtyLocked(true)
 	p.mu.Unlock()
 
+	p.drainFW()
 	p.triggerPinUpdate()
 	msg := fmt.Sprintf("تم إعادة تشغيل الحساب %s بنجاح", uname)
 	if ucfg.Disabled {
@@ -1112,6 +1135,7 @@ func (p *Portal) handleAdminUserDelta(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
 		return
 	}
+	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
 	ust, ok := p.state.Users[req.Username]
 	if !ok {
@@ -1139,7 +1163,7 @@ func (p *Portal) handleAdminUserDelta(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, ip := range ips {
-			p.endSessionLocked(ip, "traffic limit reached", true, true)
+			p.endSessionLocked(ip, "traffic limit reached", true, upMap, dnMap)
 		}
 	}
 	p.logEventLocked("vf", "portal", "ok",
@@ -1150,6 +1174,7 @@ func (p *Portal) handleAdminUserDelta(w http.ResponseWriter, r *http.Request) {
 	p.markStateDirtyLocked(true)
 	p.mu.Unlock()
 
+	p.drainFW()
 	p.triggerPinUpdate()
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": fmt.Sprintf("تم تحديث باقة %s إلى %.2f GB", req.Username, newGB), "quota_gb": newGB})
 }
@@ -1203,6 +1228,7 @@ func (p *Portal) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
+	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
 	var ips []string
 	for ip, s := range p.sessions {
@@ -1211,7 +1237,7 @@ func (p *Portal) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, ip := range ips {
-		p.endSessionLocked(ip, "user deleted", true, true)
+		p.endSessionLocked(ip, "user deleted", true, upMap, dnMap)
 	}
 	p.eraseCookiesByUserLocked(req.Username)
 	delete(p.usersCfg, req.Username)
@@ -1232,6 +1258,7 @@ func (p *Portal) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
 	p.markStateDirtyLocked(true)
 	p.mu.Unlock()
 
+	p.drainFW()
 	p.triggerPinUpdate()
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "تم حذف الحساب نهائياً"})
 }
@@ -1247,9 +1274,10 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&req)
 
 	count := 0
+	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
 	if req.IP != "" {
-		if p.endSessionLocked(req.IP, "admin kick", true, true) != nil {
+		if p.endSessionLocked(req.IP, "admin kick", true, upMap, dnMap) != nil {
 			count = 1
 		}
 	} else if req.Username != "" {
@@ -1260,7 +1288,7 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, ip := range ips {
-			p.endSessionLocked(ip, "admin kick", true, true)
+			p.endSessionLocked(ip, "admin kick", true, upMap, dnMap)
 			count++
 		}
 		p.eraseCookiesByUserLocked(req.Username)
@@ -1271,6 +1299,7 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Unlock()
 
+	p.drainFW()
 	if count > 0 {
 		p.triggerPinUpdate()
 	}
@@ -1292,6 +1321,7 @@ func (p *Portal) handleAdminBypass(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
 	var updated []string
 	exists := false
@@ -1326,14 +1356,15 @@ func (p *Portal) handleAdminBypass(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		for _, ip := range kickIPs {
-			p.endSessionLocked(ip, "bypassed", false, true)
+			p.endSessionLocked(ip, "bypassed", false, upMap, dnMap)
 		}
 	}
 
-	p.reapplyFirewallLocked()
+	p.enqueueFWReapplyLocked()
 	p.markConfigDirtyLocked(true)
 	p.mu.Unlock()
 
+	p.drainFW()
 	p.triggerPinUpdate()
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "تم تحديث قائمة الاستثناءات وتطبيقها على الفايروول"})
 }
@@ -1477,8 +1508,9 @@ func (p *Portal) handleAdminMTImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
-	added := p.importMikrotikLocked(mp)
+	added := p.importMikrotikLocked(mp, upMap, dnMap)
 	p.logEventLocked("vf", "vault", "ok",
 		fmt.Sprintf("استيراد أرصدة MikroTik (SEQ=%d)", mp.Seq),
 		fmt.Sprintf("عدد الحسابات: %d | حسابات جديدة: %d", len(mp.Entries), added))
@@ -1487,6 +1519,7 @@ func (p *Portal) handleAdminMTImport(w http.ResponseWriter, r *http.Request) {
 	p.markStateDirtyLocked(true)
 	p.mu.Unlock()
 
+	p.drainFW()
 	p.triggerPinUpdate()
 	writeJSON(w, http.StatusOK, map[string]string{
 		"ok": fmt.Sprintf("تم الاستيراد بنجاح: %d حساب (جديد: %d) — SEQ=%d", len(mp.Entries), added, mp.Seq),
@@ -2453,6 +2486,12 @@ func (p *Portal) handleAdminRouterStatus(w http.ResponseWriter, r *http.Request)
 	var payload map[string]interface{}
 	if err := json.Unmarshal(data, &payload); err == nil {
 		if clientsRaw, ok := payload["clients"].([]interface{}); ok {
+			for _, item := range clientsRaw {
+				if cm, ok := item.(map[string]interface{}); ok {
+					mac, _ := cm["mac"].(string)
+					p.lookupAndCacheDeviceName(mac)
+				}
+			}
 			p.mu.Lock()
 			for _, item := range clientsRaw {
 				if cm, ok := item.(map[string]interface{}); ok {
@@ -2911,6 +2950,16 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 	uname := strings.TrimSpace(r.FormValue("username"))
 	pass := r.FormValue("password")
 
+	mac := lookupMAC(ip)
+	if mac == "" {
+		if p.dryRun {
+			mac = "00:00:00:00:00:01"
+		}
+	} else {
+		p.lookupAndCacheDeviceName(mac)
+	}
+	upMap, dnMap := p.readAcctCounters()
+
 	p.mu.Lock()
 	ucfg, ok := p.usersCfg[uname]
 	if !ok || ucfg.Password != pass {
@@ -2943,26 +2992,21 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mac := lookupMAC(ip)
 	if mac == "" {
-		if p.dryRun {
-			mac = "00:00:00:00:00:01"
-		} else {
-			p.mu.Unlock()
-			renderLogin(w, uname, "Could not detect device MAC. Reconnect Wi-Fi and try again.")
-			return
-		}
+		p.mu.Unlock()
+		renderLogin(w, uname, "Could not detect device MAC. Reconnect Wi-Fi and try again.")
+		return
 	}
 
 	for oldIP, s := range p.sessions {
 		if strings.EqualFold(s.MAC, mac) && oldIP != ip {
-			p.endSessionLocked(oldIP, "ip changed", false, true)
+			p.endSessionLocked(oldIP, "ip changed", false, upMap, dnMap)
 		}
 	}
-	p.enforceSharedLimitLocked(uname, ip)
+	p.enforceSharedLimitLocked(uname, ip, upMap, dnMap)
 
 	if _, exists := p.sessions[ip]; exists {
-		p.endSessionLocked(ip, "re-login", false, true)
+		p.endSessionLocked(ip, "re-login", false, upMap, dnMap)
 	}
 
 	sess := p.startSessionLocked(uname, ip, mac)
@@ -2970,6 +3014,7 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 	p.markStateDirtyLocked(true)
 	p.mu.Unlock()
 
+	p.drainFW()
 	setHotspotHTTPCookie(w, tok)
 	p.triggerPinUpdate()
 	log.Printf("Login success: user=%s dev=%s ip=%s mac=%s vpn_lock=%v (1-year cookie granted)",
@@ -3141,6 +3186,7 @@ func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 	var rec *LogoutReceipt
 	changed := false
+	upMap, dnMap := p.readAcctCounters()
 
 	p.mu.Lock()
 	if sess, ok := p.sessions[ip]; ok {
@@ -3153,11 +3199,11 @@ func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			for _, dip := range otherIPs {
-				p.endSessionLocked(dip, "user logout all", true, true)
+				p.endSessionLocked(dip, "user logout all", true, upMap, dnMap)
 			}
-			rec = p.endSessionLocked(ip, "user logout all", true, true)
+			rec = p.endSessionLocked(ip, "user logout all", true, upMap, dnMap)
 		} else {
-			rec = p.endSessionLocked(ip, "user logout", true, true)
+			rec = p.endSessionLocked(ip, "user logout", true, upMap, dnMap)
 		}
 		p.markMTDirtyLocked(false, false)
 		p.markStateDirtyLocked(true)
@@ -3167,6 +3213,7 @@ func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Unlock()
 
+	p.drainFW()
 	clearHotspotHTTPCookie(w)
 	if changed {
 		p.triggerPinUpdate()

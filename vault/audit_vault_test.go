@@ -339,7 +339,7 @@ func TestF05_HasOpenFDLinkOnMount(t *testing.T) {
 		t.Fatalf("sibling mount /mnt/usb1_1_10 must not match /mnt/usb1_1_1")
 	}
 	// Exact mount directory match
-	links[filepath.Join(fakeFDDir, "2")] = "/mnt/usb1_1_1"
+	links[filepath.Join(fakeFDDir, "2")] = filepath.Clean("/mnt/usb1_1_1")
 	if !hasOpenFDLinkOnMount(fakeFDDir, "/mnt/usb1_1_1", rl) {
 		t.Fatalf("expected exact mount match to return true")
 	}

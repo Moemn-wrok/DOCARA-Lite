@@ -9,6 +9,7 @@ import "html/template"
 var adminTpl = template.Must(template.New("admin").Parse(adminHTMLHeadAndBody + adminJSBlock))
 
 const adminJSBlock = `<script>
+window.DOCARA_VERSION = "{{.AppVersion}}";
 var lastData = null;
 var curTab = 't_users';
 var curRouter = 'vf';
@@ -187,7 +188,7 @@ async function loadOverview(force){
     lastData = d;
 
     var kaSec = (d.keepalive_timeout_sec !== undefined ? d.keepalive_timeout_sec : 60);
-    if(d.version) document.getElementById('app_ver').textContent = d.version;
+    if(d.version){ document.getElementById('app_ver').textContent = d.version; window.DOCARA_VERSION = d.version; }
     document.getElementById('hdr_clock').textContent = (d.time_synced ? '🕒 ' : '⚠️ ') + (d.cairo_time || '--:--:--');
     document.getElementById('saved_at').textContent = d.saved_at || '-';
     document.getElementById('mt_seq').textContent = d.mikrotik_seq;
@@ -1410,8 +1411,9 @@ function exportPONBackup(fmt){
     ext = 'json';
   } else {
     var p = d.pon || {}, o = d.optical || {}, v = d.voip || {}, t = d.tr069 || {};
+    var ver = window.DOCARA_VERSION || (document.getElementById('app_ver') ? document.getElementById('app_ver').textContent.trim() : '');
     content = [
-      '=== DOCARA-Lite v7.3.1 — WE F670L Fiber & VoIP Backup ===',
+      '=== DOCARA-Lite ' + ver + ' — WE F670L Fiber & VoIP Backup ===',
       'Captured At: ' + (d.captured_at || ''),
       '',
       '[GPON IDENTITY]',

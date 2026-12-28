@@ -304,7 +304,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 
   <div class="subtabs">
     <button class="subtab act" onclick="showRSub('ports',this)">بورتات LAN والأجهزة</button>
-    <button class="subtab" onclick="showRSub('wifi',this)">الواي فاي و Wi-Fi 6</button>
+    <button class="subtab" onclick="showRSub('wifi',this)">إعدادات الواي فاي</button>
     <button class="subtab" onclick="showRSub('pon',this)">الفايبر PON &amp; VoIP (WE)</button>
     <button class="subtab" onclick="showRSub('leds_creds',this)">اللمبات 💡 وكلمات المرور 🔐</button>
     <button class="subtab" onclick="showRSub('wan',this)">PPPoE وخط DSL</button>

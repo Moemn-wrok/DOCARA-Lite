@@ -314,19 +314,29 @@ func copyFileStream(dstPath, srcPath string, perm os.FileMode) error {
 	return os.Rename(tmp, dstPath)
 }
 
-func (v *Vault) getUSBAppsDirLocked(healIfNeeded bool) (string, USBStatus, error) {
+func (v *Vault) getUSBAppsDir(healIfNeeded bool) (string, USBStatus, error) {
+	v.mu.RLock()
 	st := detectUSB()
-	if st.Mnt == "" || st.ReadOnly {
-		if !healIfNeeded {
-			return "", st, errors.New("الفلاشة غير متصلة أو للقراءة فقط")
-		}
-		healed, err := v.healUSBLocked(false)
-		if err != nil || healed.Mnt == "" || healed.ReadOnly {
-			return "", healed, fmt.Errorf("الفلاشة غير جاهزة للكتابة: %v", err)
-		}
-		st = healed
+	subDir := v.subDir
+	v.mu.RUnlock()
+	if st.Mnt != "" && !st.ReadOnly {
+		return filepath.Join(st.Mnt, subDir), st, nil
 	}
-	return filepath.Join(st.Mnt, v.subDir), st, nil
+	if !healIfNeeded {
+		return "", st, errors.New("الفلاشة غير متصلة أو للقراءة فقط")
+	}
+	if gateErr := v.acquireHealGate(usbHealGateTimeout); gateErr != nil {
+		return "", st, fmt.Errorf("الفلاشة مشغولة حالياً: %v", gateErr)
+	}
+	defer v.releaseHealGate()
+	v.mu.Lock()
+	healed, err := v.healUSBLocked(false)
+	subDir = v.subDir
+	v.mu.Unlock()
+	if err != nil || healed.Mnt == "" || healed.ReadOnly {
+		return "", healed, fmt.Errorf("الفلاشة غير جاهزة للكتابة: %v", err)
+	}
+	return filepath.Join(healed.Mnt, subDir), healed, nil
 }
 
 func (v *Vault) handleOTAStatus(w http.ResponseWriter, r *http.Request) {
@@ -363,7 +373,8 @@ func (v *Vault) handleOTAStatus(w http.ResponseWriter, r *http.Request) {
 		"watchdog": {Exists: false, Name: "watchdog.sh.prev"},
 	}
 
-	if appsDir != "" {
+	if appsDir != "" && v.beginUSBIO() {
+		defer v.endUSBIO()
 		cur["portal"] = readMeta(filepath.Join(appsDir, "docara_portal"))
 		cur["vault"] = readMeta(filepath.Join(appsDir, "docara_vault"))
 
@@ -415,13 +426,27 @@ func (v *Vault) handleOTAUpload(w http.ResponseWriter, r *http.Request) {
 		maxLimit = otaMaxWatchdogBytes
 	}
 
-	v.mu.Lock()
-	appsDir, _, err := v.getUSBAppsDirLocked(true)
-	v.mu.Unlock()
+	_, _, err := v.getUSBAppsDir(true)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
 	}
+
+	if !v.beginUSBIO() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "الفلاشة مشغولة حالياً بعملية إصلاح"})
+		return
+	}
+	defer v.endUSBIO()
+
+	v.mu.RLock()
+	stNow := detectUSB()
+	subDir := v.subDir
+	v.mu.RUnlock()
+	if stNow.Mnt == "" || stNow.ReadOnly {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "الفلاشة غير متصلة أو للقراءة فقط"})
+		return
+	}
+	appsDir := filepath.Join(stNow.Mnt, subDir)
 
 	stageDir := filepath.Join(appsDir, otaStageSubDir)
 	if err := os.MkdirAll(stageDir, 0777); err != nil {
@@ -516,9 +541,7 @@ func (v *Vault) handleOTAClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	v.mu.Lock()
-	appsDir, _, err := v.getUSBAppsDirLocked(false)
-	v.mu.Unlock()
+	appsDir, _, err := v.getUSBAppsDir(false)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
@@ -568,14 +591,14 @@ func (v *Vault) launchDetachedOTAScript(appsDir string, doPortal, doVault, doWat
 	script := fmt.Sprintf(`#!/bin/sh
 trap "" HUP TERM INT
 LOG="%s"
-USB_APPS="%s"
+USB_APPS=%s
 STAGE="$USB_APPS/%s"
 BACKUP="$USB_APPS/%s"
 DO_PORTAL=%s
 DO_VAULT=%s
 DO_WATCHDOG=%s
 IS_ROLLBACK=%s
-FSCK_BIN="%s"
+FSCK_BIN=%s
 CURL="/tmp/wdcurl"
 [ -x "$CURL" ] || CURL="/bin/curl"
 VF_IP="10.0.0.1"
@@ -596,11 +619,11 @@ sleep 1
 mkdir -p "$BACKUP"
 
 # 1. Stop watchdog.sh FIRST (while old Portal is still alive) to prevent any race condition
-for p in $(ps | awk '/watchdog\.sh/ && !/awk/ && !/docara_ota/ {print $1}'); do
+for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)watchdog\.sh$/){hit=1;break}}if(!skip&&hit)print $1}'); do
   kill "$p" 2>/dev/null
 done
 sleep 1
-for p in $(ps | awk '/watchdog\.sh/ && !/awk/ && !/docara_ota/ {print $1}'); do
+for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)watchdog\.sh$/){hit=1;break}}if(!skip&&hit)print $1}'); do
   kill -9 "$p" 2>/dev/null
 done
 log "Stopped watchdog.sh cleanly"
@@ -632,11 +655,11 @@ if [ "$DO_VAULT" = "1" ] && [ -f "$STAGE/docara_vault" ]; then
     cp "$USB_APPS/docara_vault" "$BACKUP/docara_vault.prev" && log "Backed up docara_vault.prev"
   fi
   mv "$STAGE/docara_vault" "$USB_APPS/docara_vault" && log "Installed docara_vault on USB"
-  for p in $(ps | awk '/docara_vault/ && !/awk/ && !/docara_ota/ {print $1}'); do
+  for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)docara_vault$/){hit=1;break}}if(!skip&&hit)print $1}'); do
     kill "$p" 2>/dev/null
   done
   sleep 2
-  for p in $(ps | awk '/docara_vault/ && !/awk/ && !/docara_ota/ {print $1}'); do
+  for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)docara_vault$/){hit=1;break}}if(!skip&&hit)print $1}'); do
     kill -9 "$p" 2>/dev/null
   done
   cp "$USB_APPS/docara_vault" /var/docara_vault && chmod +x /var/docara_vault
@@ -662,7 +685,7 @@ if [ "$DO_VAULT" = "1" ] && [ -f "$STAGE/docara_vault" ]; then
     log "ERROR: new docara_vault failed health check!"
     if [ "$IS_ROLLBACK" != "1" ] && [ -f "$BACKUP/docara_vault.prev" ]; then
       log "AUTO-ROLLBACK: restoring docara_vault.prev..."
-      for p in $(ps | awk '/docara_vault/ && !/awk/ && !/docara_ota/ {print $1}'); do kill -9 "$p" 2>/dev/null; done
+      for p in $(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)docara_vault$/){hit=1;break}}if(!skip&&hit)print $1}'); do kill -9 "$p" 2>/dev/null; done
       cp "$BACKUP/docara_vault.prev" "$USB_APPS/docara_vault"
       cp "$USB_APPS/docara_vault" /var/docara_vault && chmod +x /var/docara_vault
       if [ -n "$VAULT_TOKEN" ]; then
@@ -721,9 +744,9 @@ if [ "$DO_PORTAL" = "1" ] && [ "$IS_ROLLBACK" != "1" ]; then
 else
   log "OTA COMPLETE!"
 fi
-`, otaLogPath, appsDir, otaStageSubDir, otaBackupSubDir,
+`, otaLogPath, shellQuote(appsDir), otaStageSubDir, otaBackupSubDir,
 		b2i(doPortal), b2i(doVault), b2i(doWatchdog), b2i(isRollback),
-		fsckPath, fallbackTokenLine, httpPort, tftpPort)
+		shellQuote(fsckPath), fallbackTokenLine, httpPort, tftpPort)
 
 	if err := os.WriteFile(otaScriptPath, []byte(script), 0700); err != nil {
 		return nil, fmt.Errorf("تعذر إنشاء سكريبت التحديث: %v", err)
@@ -780,13 +803,16 @@ func (v *Vault) handleOTAApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	v.mu.Lock()
-	appsDir, _, err := v.getUSBAppsDirLocked(true)
-	v.mu.Unlock()
+	appsDir, _, err := v.getUSBAppsDir(true)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
 	}
+	if !v.beginUSBIO() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "الفلاشة مشغولة حالياً بعملية إصلاح"})
+		return
+	}
+	defer v.endUSBIO()
 	stageDir := filepath.Join(appsDir, otaStageSubDir)
 
 	want := map[string]bool{}
@@ -892,13 +918,16 @@ func (v *Vault) handleOTARollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	v.mu.Lock()
-	appsDir, _, err := v.getUSBAppsDirLocked(true)
-	v.mu.Unlock()
+	appsDir, _, err := v.getUSBAppsDir(true)
 	if err != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": err.Error()})
 		return
 	}
+	if !v.beginUSBIO() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]interface{}{"ok": false, "error": "الفلاشة مشغولة حالياً بعملية إصلاح"})
+		return
+	}
+	defer v.endUSBIO()
 	stageDir := filepath.Join(appsDir, otaStageSubDir)
 	bakDir := filepath.Join(appsDir, otaBackupSubDir)
 	_ = os.MkdirAll(stageDir, 0777)

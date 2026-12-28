@@ -81,7 +81,7 @@ func runIPT(args ...string) (string, error) {
 }
 
 func delIPTAll(args ...string) {
-	for i := 0; i < 6; i++ {
+	for i := 0; i < 16; i++ {
 		if _, err := runIPT(args...); err != nil {
 			break
 		}
@@ -878,8 +878,14 @@ func (p *Portal) setupIptablesFW(snap fwSetupSnap) error {
 		}
 	}
 
-	_, _ = runIPT("-A", "DOCARA_FWD_DN", "-p", "udp", "--sport", "53", "-j", "ACCEPT")
-	_, _ = runIPT("-A", "DOCARA_FWD_DN", "-p", "tcp", "--sport", "53", "-j", "ACCEPT")
+	fwdDnIdx := 1
+	if _, err := runIPT("-A", "DOCARA_FWD_DN", "-p", "udp", "--sport", "53", "-j", "ACCEPT"); err == nil {
+		fwdDnIdx++
+	}
+	if _, err := runIPT("-A", "DOCARA_FWD_DN", "-p", "tcp", "--sport", "53", "-j", "ACCEPT"); err == nil {
+		fwdDnIdx++
+	}
+	p.fwdDnInsertIdx = fwdDnIdx
 	_, _ = runIPT("-A", "DOCARA_FWD_DN", "-j", "DOCARA_ACCT_DN")
 
 	_, _ = runIPT("-I", "FORWARD", "1", "-o", lan, "!", "-i", lan, "-j", "DOCARA_FWD_DN")
@@ -920,14 +926,19 @@ func (p *Portal) authorizeIPTablesFW(snap fwSetupSnap, ip, mac string, vpnLock, 
 	if fwdIdx < 1 {
 		fwdIdx = 3
 	}
+	fwdDnIdx := p.fwdDnInsertIdx
+	if fwdDnIdx < 1 {
+		fwdDnIdx = 3
+	}
 	natPos := strconv.Itoa(natIdx)
 	fwdPos := strconv.Itoa(fwdIdx)
+	fwdDnPos := strconv.Itoa(fwdDnIdx)
 
 	if vpnLock {
 		_, _ = runIPT("-t", "nat", "-I", "DOCARA_NAT", natPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "tcp", "-j", "REDIRECT", "--to-ports", vpnPort)
 		_, _ = runIPT("-I", "DOCARA_FWD", fwdPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "--dport", "123", "-j", "ACCEPT")
-		_, _ = runIPT("-I", "DOCARA_FWD_DN", "3", "-d", ip, "-j", "DROP")
-		_, _ = runIPT("-I", "DOCARA_FWD_DN", "3", "-d", ip, "-p", "udp", "--sport", "123", "-j", "ACCEPT")
+		_, _ = runIPT("-I", "DOCARA_FWD_DN", fwdDnPos, "-d", ip, "-j", "DROP")
+		_, _ = runIPT("-I", "DOCARA_FWD_DN", fwdDnPos, "-d", ip, "-p", "udp", "--sport", "123", "-j", "ACCEPT")
 	} else if speedShaped {
 		_, _ = runIPT("-A", "DOCARA_ACCT_UP", "-s", ip, "-j", "ACCEPT")
 		_, _ = runIPT("-A", "DOCARA_ACCT_DN", "-d", ip, "-j", "RETURN")
@@ -935,7 +946,7 @@ func (p *Portal) authorizeIPTablesFW(snap fwSetupSnap, ip, mac string, vpnLock, 
 		_, _ = runIPT("-I", "DOCARA_FWD", fwdPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "icmp", "-j", "DOCARA_ACCT_UP")
 		_, _ = runIPT("-I", "DOCARA_FWD", fwdPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "-j", "DOCARA_ACCT_UP")
 		_, _ = runIPT("-I", "DOCARA_FWD", fwdPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "--dport", "443", "-j", "REJECT")
-		_, _ = runIPT("-I", "DOCARA_FWD_DN", "3", "-d", ip, "-p", "udp", "--sport", "443", "-j", "DROP")
+		_, _ = runIPT("-I", "DOCARA_FWD_DN", fwdDnPos, "-d", ip, "-p", "udp", "--sport", "443", "-j", "DROP")
 	} else {
 		_, _ = runIPT("-A", "DOCARA_ACCT_UP", "-s", ip, "-j", "ACCEPT")
 		_, _ = runIPT("-A", "DOCARA_ACCT_DN", "-d", ip, "-j", "RETURN")
@@ -978,7 +989,11 @@ func (p *Portal) revokeIPTablesFW(snap fwSetupSnap, ip, mac string, blockDownloa
 	}
 
 	if blockDownload {
-		_, _ = runIPT("-I", "DOCARA_FWD_DN", "3", "-d", ip, "-j", "DROP")
+		fwdDnIdx := p.fwdDnInsertIdx
+		if fwdDnIdx < 1 {
+			fwdDnIdx = 3
+		}
+		_, _ = runIPT("-I", "DOCARA_FWD_DN", strconv.Itoa(fwdDnIdx), "-d", ip, "-j", "DROP")
 	}
 
 	acctRules := [][]string{

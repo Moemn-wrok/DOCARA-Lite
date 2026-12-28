@@ -23,6 +23,7 @@ import (
 
 const (
 	dhcpFileName = "dhcp_leases.json"
+	maxDHCPDNS   = 4
 
 	dhcpDiscover = 1
 	dhcpOffer    = 2
@@ -105,24 +106,97 @@ func NewDHCPServer(v *Vault, iface string, forceEnable bool) *DHCPServer {
 	return d
 }
 
+func isSafeIfaceName(s string) bool {
+	if len(s) == 0 || len(s) > 15 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '_' && c != '-' && c != '.' && c != ':' {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidSubnetMask(mask net.IP) bool {
+	v4 := mask.To4()
+	if v4 == nil {
+		return false
+	}
+	m := binary.BigEndian.Uint32(v4)
+	if m == 0 || m == 0xffffffff {
+		return false
+	}
+	inv := ^m
+	return (inv & (inv + 1)) == 0
+}
+
+func isIPInSubnet(ip, ref, mask net.IP) bool {
+	v := ip.To4()
+	r := ref.To4()
+	m := mask.To4()
+	if v == nil || r == nil || m == nil || !isValidSubnetMask(m) {
+		return false
+	}
+	ipU := binary.BigEndian.Uint32(v)
+	refU := binary.BigEndian.Uint32(r)
+	maskU := binary.BigEndian.Uint32(m)
+	netAddr := refU & maskU
+	if (ipU & maskU) != netAddr {
+		return false
+	}
+	hostMask := ^maskU
+	if hostMask > 1 {
+		bcastAddr := netAddr | hostMask
+		if ipU == netAddr || ipU == bcastAddr {
+			return false
+		}
+	}
+	return true
+}
+
 func normalizeDHCPConfig(c *DHCPConfig, fallbackIface string) {
 	def := defaultDHCPConfig(fallbackIface)
-	if strings.TrimSpace(c.Iface) == "" {
+	if !isSafeIfaceName(def.Iface) {
+		def.Iface = "br0"
+	}
+	c.Iface = strings.TrimSpace(c.Iface)
+	if !isSafeIfaceName(c.Iface) {
 		c.Iface = def.Iface
 	}
-	if net.ParseIP(strings.TrimSpace(c.ServerIP)).To4() == nil {
+	c.ServerIP = strings.TrimSpace(c.ServerIP)
+	if net.ParseIP(c.ServerIP).To4() == nil {
 		c.ServerIP = def.ServerIP
 	}
-	if net.ParseIP(strings.TrimSpace(c.Gateway)).To4() == nil {
+	c.Gateway = strings.TrimSpace(c.Gateway)
+	if net.ParseIP(c.Gateway).To4() == nil {
 		c.Gateway = def.Gateway
 	}
-	if net.ParseIP(strings.TrimSpace(c.SubnetMask)).To4() == nil {
+	c.SubnetMask = strings.TrimSpace(c.SubnetMask)
+	if !isValidSubnetMask(net.ParseIP(c.SubnetMask)) {
 		c.SubnetMask = def.SubnetMask
 	}
-	if net.ParseIP(strings.TrimSpace(c.PoolStart)).To4() == nil {
+	c.PoolStart = strings.TrimSpace(c.PoolStart)
+	if net.ParseIP(c.PoolStart).To4() == nil {
 		c.PoolStart = def.PoolStart
 	}
-	if net.ParseIP(strings.TrimSpace(c.PoolEnd)).To4() == nil {
+	c.PoolEnd = strings.TrimSpace(c.PoolEnd)
+	if net.ParseIP(c.PoolEnd).To4() == nil {
+		c.PoolEnd = def.PoolEnd
+	}
+	gwIP := net.ParseIP(c.Gateway)
+	maskIP := net.ParseIP(c.SubnetMask)
+	psIP := net.ParseIP(c.PoolStart)
+	peIP := net.ParseIP(c.PoolEnd)
+	if (!isIPInSubnet(psIP, gwIP, maskIP) || !isIPInSubnet(peIP, gwIP, maskIP) || ipToUint32(psIP) > ipToUint32(peIP)) &&
+		isIPInSubnet(net.ParseIP(def.PoolStart), gwIP, maskIP) &&
+		isIPInSubnet(net.ParseIP(def.PoolEnd), gwIP, maskIP) {
+		c.PoolStart = def.PoolStart
 		c.PoolEnd = def.PoolEnd
 	}
 	if c.LeaseSec < 300 {
@@ -132,6 +206,9 @@ func normalizeDHCPConfig(c *DHCPConfig, fallbackIface string) {
 	for _, s := range c.DNS {
 		if ip := net.ParseIP(strings.TrimSpace(s)).To4(); ip != nil {
 			validDNS = append(validDNS, ip.String())
+			if len(validDNS) >= maxDHCPDNS {
+				break
+			}
 		}
 	}
 	if len(validDNS) == 0 {
@@ -662,6 +739,9 @@ func buildDHCPReply(req []byte, msgType byte, yiaddr net.IP, cfg DHCPConfig, inc
 	copy(out[236:240], dhcpMagicCookie)
 
 	addOpt := func(code byte, val []byte) {
+		if len(val) > 255 {
+			val = val[:255]
+		}
 		out = append(out, code, byte(len(val)))
 		out = append(out, val...)
 	}
@@ -702,6 +782,9 @@ func buildDHCPReply(req []byte, msgType byte, yiaddr net.IP, cfg DHCPConfig, inc
 		for _, s := range cfg.DNS {
 			if ip := net.ParseIP(s).To4(); ip != nil {
 				dnsBytes = append(dnsBytes, ip...)
+				if len(dnsBytes) >= maxDHCPDNS*4 {
+					break
+				}
 			}
 		}
 		if len(dnsBytes) > 0 {
@@ -771,15 +854,70 @@ func (d *DHCPServer) handleConfig(w http.ResponseWriter, r *http.Request) {
 
 	d.mu.Lock()
 	prevIface := d.cfg.Iface
-	if strings.TrimSpace(req.ServerIP) == "" {
-		req.ServerIP = d.cfg.ServerIP
+	prevServerIP := d.cfg.ServerIP
+	d.mu.Unlock()
+
+	if iface := strings.TrimSpace(req.Iface); iface != "" && !isSafeIfaceName(iface) {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid iface"})
+		return
 	}
-	normalizeDHCPConfig(&req, prevIface)
-	if ipToUint32(net.ParseIP(req.PoolStart)) > ipToUint32(net.ParseIP(req.PoolEnd)) {
-		d.mu.Unlock()
+	if s := strings.TrimSpace(req.ServerIP); s != "" && net.ParseIP(s).To4() == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid server_ip"})
+		return
+	}
+	if s := strings.TrimSpace(req.Gateway); s != "" && net.ParseIP(s).To4() == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid gateway"})
+		return
+	}
+	if s := strings.TrimSpace(req.SubnetMask); s != "" && !isValidSubnetMask(net.ParseIP(s)) {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid subnet_mask"})
+		return
+	}
+	if s := strings.TrimSpace(req.PoolStart); s != "" && net.ParseIP(s).To4() == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid pool_start"})
+		return
+	}
+	if s := strings.TrimSpace(req.PoolEnd); s != "" && net.ParseIP(s).To4() == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid pool_end"})
+		return
+	}
+	if strings.TrimSpace(req.ServerIP) == "" {
+		req.ServerIP = prevServerIP
+	}
+
+	def := defaultDHCPConfig(prevIface)
+	gwCheck := strings.TrimSpace(req.Gateway)
+	if gwCheck == "" {
+		gwCheck = def.Gateway
+	}
+	maskCheck := strings.TrimSpace(req.SubnetMask)
+	if maskCheck == "" {
+		maskCheck = def.SubnetMask
+	}
+	psCheck := strings.TrimSpace(req.PoolStart)
+	if psCheck == "" {
+		psCheck = def.PoolStart
+	}
+	peCheck := strings.TrimSpace(req.PoolEnd)
+	if peCheck == "" {
+		peCheck = def.PoolEnd
+	}
+	psIP := net.ParseIP(psCheck)
+	peIP := net.ParseIP(peCheck)
+	gwIP := net.ParseIP(gwCheck)
+	maskIP := net.ParseIP(maskCheck)
+	if ipToUint32(psIP) > ipToUint32(peIP) {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "pool_start must be <= pool_end"})
 		return
 	}
+	if !isIPInSubnet(psIP, gwIP, maskIP) || !isIPInSubnet(peIP, gwIP, maskIP) {
+		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "pool_start and pool_end must be inside subnet"})
+		return
+	}
+
+	normalizeDHCPConfig(&req, prevIface)
+
+	d.mu.Lock()
 	d.cfg = req
 	wantRun := req.Enabled
 	d.dirty = true

@@ -1282,6 +1282,7 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		"ip":               routerIP,
 		"uptime":           getSystemUptime(),
 		"free_ram_mb":      getSystemMemFreeMB(),
+		"hw":               collectLocalHardwareMetrics(p.cpuPercent),
 		"system_time":      p.nowCairo().Format("2006-01-02 15:04:05"),
 		"vf_auth_set":      true,
 		"led_on":           ledOn,
@@ -1356,6 +1357,8 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		}
 	}
 
+	swMap := collectLocalSwitchPortStatuses()
+	ifProfiles := p.fetchIfaceProfilesFromVault("vf")
 	ethRaw, _ := runCmd("sendcmd", "1", "DB", "p", "EthPortConfProduct")
 	ports := make([]map[string]interface{}, 0)
 	for _, r := range parseLocalXMLRows(ethRaw) {
@@ -1367,20 +1370,50 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		if alias == "" {
 			alias = strings.ToUpper(ifn)
 		}
+		adminEn := r.Fields["Enable"] == "1"
 		stBytes, _ := os.ReadFile("/sys/class/net/" + ifn + "/operstate")
 		crBytes, _ := os.ReadFile("/sys/class/net/" + ifn + "/carrier")
-		linkUp := strings.TrimSpace(string(stBytes)) == "up" || strings.TrimSpace(string(crBytes)) == "1"
+		macBytes, _ := os.ReadFile("/sys/class/net/" + ifn + "/address")
+		mtuBytes, _ := os.ReadFile("/sys/class/net/" + ifn + "/mtu")
+		sysUp := strings.TrimSpace(string(stBytes)) == "up" || strings.TrimSpace(string(crBytes)) == "1"
+		portIdx := parseEthPortIndex(ifn, r.No)
+		swSt := swMap[portIdx]
+		linkUp := adminEn && ((swSt.Valid && swSt.LinkUp) || (!swSt.Valid && sysUp))
 		isWAN := strings.Contains(strings.ToUpper(alias), "WAN") || r.Fields["UpStream"] == "1"
 		isPeer := peerIf != "" && strings.EqualFold(ifn, peerIf)
 		sp := speedMap[ifn]
+		liveMAC := strings.ToUpper(strings.TrimSpace(string(macBytes)))
+		if liveMAC == "" {
+			liveMAC = strings.ToUpper(strings.TrimSpace(r.Fields["MACAddress"]))
+		}
+		mtuVal, _ := strconv.Atoi(strings.TrimSpace(string(mtuBytes)))
+		cfgSpd, _ := strconv.Atoi(strings.TrimSpace(r.Fields["MaxBitRate"]))
+		cfgDup, _ := strconv.Atoi(strings.TrimSpace(r.Fields["DuplexMode"]))
+		ov, hasCustom := ifProfiles[ifn]
+		if hasCustom && ov.Alias != "" {
+			alias = ov.Alias
+		}
 		ports = append(ports, map[string]interface{}{
 			"row":            r.No,
 			"ifname":         ifn,
 			"alias":          alias,
-			"admin_enabled":  r.Fields["Enable"] == "1",
+			"admin_enabled":  adminEn,
 			"link_up":        linkUp,
 			"rx_bps":         sp[0],
 			"tx_bps":         sp[1],
+			"speed_code":     swSt.SpeedCode,
+			"speed_label":    swSt.SpeedLabel,
+			"duplex_code":    swSt.DuplexCode,
+			"duplex_label":   swSt.DuplexLabel,
+			"cfg_speed":      cfgSpd,
+			"cfg_duplex":     cfgDup,
+			"auto_neg":       r.Fields["AutoNegEn"] == "1",
+			"isolate":        r.Fields["PortIsolateEn"] == "1",
+			"flow_ctrl":      r.Fields["FlowCtlEn"] == "1",
+			"eee":            r.Fields["EEEEnable"] == "1",
+			"mac":            liveMAC,
+			"mtu":            mtuVal,
+			"custom_saved":   hasCustom,
 			"is_wan":         isWAN,
 			"is_peer_link":   isPeer,
 			"is_bridge_link": isWAN,
@@ -1580,6 +1613,7 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		}
 	}
 	res["wan_full"] = p.collectLocalVFWANFull()
+	res["interfaces"] = p.collectLocalVFInterfaces(ports, res["ssids"], speedMap, peerIf, ifProfiles)
 	sort.Strings(tables)
 	res["tables"] = tables
 	return res

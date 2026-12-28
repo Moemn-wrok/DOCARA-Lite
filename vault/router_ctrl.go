@@ -74,6 +74,19 @@ type RouterPortInfo struct {
 	IsPeerLink   bool   `json:"is_peer_link"`
 	IsBridgeLink bool   `json:"is_bridge_link"`
 	Protected    bool   `json:"protected"`
+	SpeedCode    int    `json:"speed_code"`
+	SpeedLabel   string `json:"speed_label"`
+	DuplexCode   int    `json:"duplex_code"`
+	DuplexLabel  string `json:"duplex_label"`
+	CfgSpeed     int    `json:"cfg_speed"`
+	CfgDuplex    int    `json:"cfg_duplex"`
+	AutoNeg      bool   `json:"auto_neg"`
+	Isolate      bool   `json:"isolate"`
+	FlowCtrl     bool   `json:"flow_ctrl"`
+	EEE          bool   `json:"eee"`
+	MAC          string `json:"mac"`
+	MTU          int    `json:"mtu"`
+	CustomSaved  bool   `json:"custom_saved"`
 }
 
 type RouterRadioInfo struct {
@@ -177,6 +190,8 @@ type RouterStatusPayload struct {
 	PPPoE        *RouterPPPoEInfo  `json:"pppoe,omitempty"`
 	DSL          *RouterDSLInfo    `json:"dsl,omitempty"`
 	Tables       []string          `json:"tables"`
+	HW           *HardwareMetrics  `json:"hw,omitempty"`
+	Interfaces   []InterfaceInfo   `json:"interfaces,omitempty"`
 }
 
 type RouterController struct {
@@ -1051,26 +1066,26 @@ func parseSetmacShow(raw string) map[string]SetmacItem {
 }
 
 type OpticalDiag struct {
-	RawTemp          int     `json:"raw_temp"`
-	TempC            float64 `json:"temp_c"`
-	RawVoltage       int     `json:"raw_voltage"`
-	VoltageV         float64 `json:"voltage_v"`
-	RawBias          int     `json:"raw_bias"`
-	BiasMA           float64 `json:"bias_ma"`
-	RawTXPower       int     `json:"raw_tx_power"`
-	TXPowerDBm       float64 `json:"tx_power_dbm"`
-	TXValid          bool    `json:"tx_valid"`
-	RawRXPower       int     `json:"raw_rx_power"`
-	RXPowerDBm       float64 `json:"rx_power_dbm"`
-	RXValid          bool    `json:"rx_valid"`
-	RXStatus         string  `json:"rx_status"` // "good" | "warn" | "critical" | "high" | "los"
-	RXStatusLabel    string  `json:"rx_status_label"`
-	VendorName       string  `json:"vendor_name"`
-	VendorPN         string  `json:"vendor_pn"`
-	VendorRev        string  `json:"vendor_rev"`
-	VendorSN         string  `json:"vendor_sn"`
-	DateCode         string  `json:"date_code"`
-	DiagMonitorType  string  `json:"diag_monitor_type"`
+	RawTemp         int     `json:"raw_temp"`
+	TempC           float64 `json:"temp_c"`
+	RawVoltage      int     `json:"raw_voltage"`
+	VoltageV        float64 `json:"voltage_v"`
+	RawBias         int     `json:"raw_bias"`
+	BiasMA          float64 `json:"bias_ma"`
+	RawTXPower      int     `json:"raw_tx_power"`
+	TXPowerDBm      float64 `json:"tx_power_dbm"`
+	TXValid         bool    `json:"tx_valid"`
+	RawRXPower      int     `json:"raw_rx_power"`
+	RXPowerDBm      float64 `json:"rx_power_dbm"`
+	RXValid         bool    `json:"rx_valid"`
+	RXStatus        string  `json:"rx_status"` // "good" | "warn" | "critical" | "high" | "los"
+	RXStatusLabel   string  `json:"rx_status_label"`
+	VendorName      string  `json:"vendor_name"`
+	VendorPN        string  `json:"vendor_pn"`
+	VendorRev       string  `json:"vendor_rev"`
+	VendorSN        string  `json:"vendor_sn"`
+	DateCode        string  `json:"date_code"`
+	DiagMonitorType string  `json:"diag_monitor_type"`
 }
 
 func parseOpticalPara(paraRaw, xcvrRaw string) OpticalDiag {
@@ -1200,6 +1215,12 @@ echo "@@SEC:WSET@@"; sendcmd 1 DB p WLANSetting
 echo "@@SEC:WAD@@"; sendcmd 1 DB p WLANAD
 echo "@@SEC:PPP@@"; sendcmd 1 DB p PPPIF
 echo "@@SEC:DSL@@"; sendcmd 1 DB p DSLLine
+echo "@@SEC:CPUINFO@@"; cat /proc/cpuinfo
+echo "@@SEC:CPUSTAT@@"; awk 'NR==1' /proc/stat
+echo "@@SEC:TEMP@@"; [ -r /proc/tempsensor ] && cat /proc/tempsensor
+echo "@@SEC:SWST@@"; for i in 0 1 2 3; do echo "PORT=$i"; sendcmd 1 switch_mgr getPortStatus $i; done
+echo "@@SEC:NETDEV@@"; cat /proc/net/dev
+echo "@@SEC:IFMETA@@"; E=/tmp/doc_if.err; [ -w /dev/null ] && E=/dev/null; for d in /sys/class/net/*; do n=${d##*/}; echo "$n|$(cat $d/address 2>$E)|$(cat $d/mtu 2>$E)|$(cat $d/flags 2>$E)|$(cat $d/operstate 2>$E)|$(cat $d/carrier 2>$E)"; done; [ "$E" != "/dev/null" ] && rm -f "$E"
 echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 `)
 	raw, err := rc.execTarget(target, script, 18*time.Second)
@@ -1248,6 +1269,29 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 
 	linkMap := parsePortLinkMap(sec["LINKS"])
 	speedMap := parsePortSpeedMap(sec["PORTSPEED"])
+	// Collect real hardware metrics (CPU, cores, BogoMIPS, RAM breakdown, /proc/tempsensor)
+	hw := &HardwareMetrics{PowerSensorSupported: false}
+	hw.SoC, hw.CPUModel, hw.CPUArch, hw.CPUCores, hw.CPUBogoMIPS, hw.CPUEstMHz = parseVaultCPUInfo(sec["CPUINFO"])
+	hw.CPUPercent = computeVaultCPUPercent(target, sec["CPUSTAT"])
+	hw.RAMTotalMB, hw.RAMAvailMB, hw.RAMUsedMB, hw.RAMUsedPct = parseVaultMemInfoMB(sec["MEM"])
+	if tc, ok := parseVaultTempSensor(sec["TEMP"]); ok {
+		hw.TempC = tc
+		hw.TempValid = true
+		hw.TempSource = "/proc/tempsensor"
+	}
+	res.HW = hw
+	swMap := parseVaultSwitchBlock(sec["SWST"])
+	ifProfiles := rc.getIfaceProfiles(target)
+	ifMetaMAC := make(map[string]string)
+	ifMetaMTU := make(map[string]int)
+	for _, ln := range strings.Split(sec["IFMETA"], "\n") {
+		mp := strings.Split(strings.TrimSpace(ln), "|")
+		if len(mp) >= 3 && mp[0] != "" {
+			ifMetaMAC[mp[0]] = strings.ToUpper(strings.TrimSpace(mp[1]))
+			mv, _ := strconv.Atoi(strings.TrimSpace(mp[2]))
+			ifMetaMTU[mp[0]] = mv
+		}
+	}
 	for _, r := range parseSendcmdXML(sec["ETH"]) {
 		ifn := r.Fields["IFName"]
 		if ifn == "" {
@@ -1257,22 +1301,49 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		if alias == "" {
 			alias = strings.ToUpper(ifn)
 		}
+		adminEn := r.Fields["Enable"] == "1"
+		portIdx := vaultEthPortIdx(ifn, r.No)
+		swSt := swMap[portIdx]
+		linkUp := adminEn && ((swSt.Valid && swSt.LinkUp) || (!swSt.Valid && linkMap[ifn]))
 		isWAN := strings.Contains(strings.ToUpper(alias), "WAN") || r.Fields["UpStream"] == "1"
 		isPeer := peerIf != "" && strings.EqualFold(ifn, peerIf)
 		isBridge := target == "we" && hasBridgeOnLAN1 && (strings.EqualFold(ifn, "eth0") || strings.EqualFold(alias, "LAN1"))
 		sp := speedMap[ifn]
+		cfgSpd, _ := strconv.Atoi(strings.TrimSpace(r.Fields["MaxBitRate"]))
+		cfgDup, _ := strconv.Atoi(strings.TrimSpace(r.Fields["DuplexMode"]))
+		liveMAC := ifMetaMAC[ifn]
+		if liveMAC == "" {
+			liveMAC = strings.ToUpper(strings.TrimSpace(r.Fields["MACAddress"]))
+		}
+		ov, hasCustom := ifProfiles[ifn]
+		if hasCustom && ov.Alias != "" {
+			alias = ov.Alias
+		}
 		res.Ports = append(res.Ports, RouterPortInfo{
 			Row:          r.No,
 			IFName:       ifn,
 			Alias:        alias,
-			AdminEnabled: r.Fields["Enable"] == "1",
-			LinkUp:       linkMap[ifn],
+			AdminEnabled: adminEn,
+			LinkUp:       linkUp,
 			RxBps:        sp[0],
 			TxBps:        sp[1],
 			IsWAN:        isWAN,
 			IsPeerLink:   isPeer,
 			IsBridgeLink: isBridge,
 			Protected:    isPeer || isBridge,
+			SpeedCode:    swSt.SpeedCode,
+			SpeedLabel:   swSt.SpeedLabel,
+			DuplexCode:   swSt.DuplexCode,
+			DuplexLabel:  swSt.DuplexLabel,
+			CfgSpeed:     cfgSpd,
+			CfgDuplex:    cfgDup,
+			AutoNeg:      r.Fields["AutoNegEn"] == "1",
+			Isolate:      r.Fields["PortIsolateEn"] == "1",
+			FlowCtrl:     r.Fields["FlowCtlEn"] == "1",
+			EEE:          r.Fields["EEEEnable"] == "1",
+			MAC:          liveMAC,
+			MTU:          ifMetaMTU[ifn],
+			CustomSaved:  hasCustom,
 		})
 	}
 
@@ -1446,6 +1517,16 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		}
 	}
 	sort.Strings(res.Tables)
+	ifaces, liveRates := rc.buildVaultInterfaces(target, sec["NETDEV"], sec["IFMETA"], res.Ports, res.SSIDs, ifProfiles)
+	for i := range res.Ports {
+		if res.Ports[i].RxBps == 0 && res.Ports[i].TxBps == 0 {
+			if lr, ok := liveRates[res.Ports[i].IFName]; ok {
+				res.Ports[i].RxBps = lr[0]
+				res.Ports[i].TxBps = lr[1]
+			}
+		}
+	}
+	res.Interfaces = ifaces
 	res.OK = true
 	return res
 }
@@ -2214,7 +2295,8 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 		var cmds []string
 		cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set EthPortConfProduct %d Enable %s", req.PortRow, enVal))
 		if target == "we" {
-			cmds = append(cmds, fmt.Sprintf("switchtst -spen %d %s", req.PortRow, enVal))
+			cmds = append(cmds, fmt.Sprintf("sendcmd 1 switch_mgr setPortEn %d %s", vaultEthPortIdx(req.IFName, req.PortRow), enVal))
+			cmds = append(cmds, fmt.Sprintf("switchtst -spen %d %s", vaultEthPortIdx(req.IFName, req.PortRow), enVal))
 			cmds = append(cmds, fmt.Sprintf("ifconfig %s %s", req.IFName, ifState))
 		}
 		if doSave {
@@ -2225,6 +2307,7 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error()})
 			return
 		}
+		rc.syncPortEnableOverride(target, req.IFName, req.Enable)
 		log.Printf("Router %s port toggle: %s (row %d) -> %s", target, req.IFName, req.PortRow, ifState)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"ok":     true,

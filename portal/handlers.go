@@ -26,16 +26,16 @@ import (
 )
 
 const (
-	adminCookieName        = "docara_admin"
-	adminLoginMaxAttempts  = 5
-	adminLoginWindow       = 5 * time.Minute
-	adminLoginLockout      = 5 * time.Minute
-	hotspotLoginMaxFails   = 10
-	hotspotLoginWindow     = 2 * time.Minute
-	hotspotLoginLockout    = 2 * time.Minute
-	defaultMaxJSONBytes    = 256 << 10
-	maxMTImportJSONBytes   = 1 << 20
-	maxQuotaGB             = 1e6
+	adminCookieName       = "docara_admin"
+	adminLoginMaxAttempts = 5
+	adminLoginWindow      = 5 * time.Minute
+	adminLoginLockout     = 5 * time.Minute
+	hotspotLoginMaxFails  = 10
+	hotspotLoginWindow    = 2 * time.Minute
+	hotspotLoginLockout   = 2 * time.Minute
+	defaultMaxJSONBytes   = 256 << 10
+	maxMTImportJSONBytes  = 1 << 20
+	maxQuotaGB            = 1e6
 )
 
 type loginAttemptEntry struct {
@@ -738,6 +738,7 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"wan_tx":                 formatRateBits(p.wanTxBps),
 		"cpu_percent":            p.cpuPercent,
 		"free_ram_mb":            freeMB,
+		"hw":                     collectLocalHardwareMetrics(p.cpuPercent),
 		"sys_uptime":             sysUptime,
 		"ping_str":               p.pingStr,
 		"usb_status":             p.usbStatus,
@@ -2805,17 +2806,15 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 					}
 				}
 			}
-			enVal := "0"
+
 			stWord := "إيقاف"
 			if meta.Enable {
-				enVal = "1"
+
 				stWord = "تشغيل"
 			}
-			out, cmdErr := runCmd("sendcmd", "1", "DB", "set", "EthPortConfProduct", strconv.Itoa(meta.PortRow), "Enable", enVal)
-			if cmdErr == nil && doSave {
-				_, _ = runCmd("sendcmd", "1", "DB", "save")
-			}
+			out, cmdErr := applyLocalVFEthPortHardware(meta.PortRow, meta.IFName, meta.Enable, doSave)
 			if cmdErr == nil {
+				p.syncPortEnableOverride("vf", meta.IFName, meta.Enable)
 				p.logEvent("vf", "router", "ok",
 					fmt.Sprintf("%s بورت %s على راوتر فودافون (H1601P)", stWord, meta.IFName),
 					"تم التطبيق والحفظ محلياً بنجاح")

@@ -288,6 +288,8 @@ func main() {
 	mux.HandleFunc("/router/test_vf", v.ctrl.handleTestVF)
 mux.HandleFunc("/router/reboot", v.ctrl.handleReboot)
 mux.HandleFunc("/router/wan_cache", v.ctrl.handleWANCache)
+	mux.HandleFunc("/router/iface_cfg", v.ctrl.handleIfaceCfg)
+	mux.HandleFunc("/router/iface_profile", v.ctrl.handleIfaceProfile)
 
 	// OTA System Upgrade & Rollback API (v7.1 — Zero-RAM Streaming)
 	mux.HandleFunc("/ota/status", v.handleOTAStatus)
@@ -311,6 +313,7 @@ mux.HandleFunc("/router/wan_cache", v.ctrl.handleWANCache)
 	}
 	log.Printf("DOCARA-Vault %s started (HTTP :%d | TFTP :%d | Auth=%s | DHCP=%v | USB: %s | OK=%v)",
 		vaultVersion, *httpPort, *tftpPort, authState, v.dhcp.IsRunning(), st.Mnt, st.OK)
+	go v.ctrl.applySavedWEProfilesOnBoot()
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("HTTP server failed: %v", err)
 	}

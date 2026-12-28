@@ -717,7 +717,7 @@ func main() {
 		dryRun:         *dryRun,
 		vaultURL:       resolvedVault,
 		vaultToken:     cfg.VaultToken,
-		vaultClient:    newLANHTTPClient(25 * time.Second),
+		vaultClient:    newLANHTTPClient(65 * time.Second),
 		probeClient:    newLANHTTPClient(4500 * time.Millisecond),
 		otaClient:      newLANHTTPClient(120 * time.Second),
 		saveCh:         make(chan struct{}, 1),

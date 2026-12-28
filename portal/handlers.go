@@ -2898,24 +2898,57 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				if doSave {
 					_, _ = runCmd("sendcmd", "1", "DB", "save")
 				}
+				changes := make([]wifiDBChange, 0, len(meta.Updates))
 				touchesWLAN := false
 				for _, u := range meta.Updates {
-					if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isStarsOnly(u.Val) {
-						p.recordVFPendingSSID(u.Row, u.Val, liveBefore[u.Row])
-					}
-					if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") {
+					changes = append(changes, wifiDBChange{Table: u.Table, Row: u.Row, Key: u.Key, Val: u.Val})
+					if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") || strings.EqualFold(u.Table, "WLANBase") || strings.EqualFold(u.Table, "WLANPSK") {
 						touchesWLAN = true
+					}
+				}
+				vfCards := vfAffectedCards(changes)
+				liveApplied := false
+				pendingReboot := false
+				var failedCards []int
+				if len(vfCards) > 0 && !p.dryRun {
+					liveApplied, _, failedCards = vfApplyBatchLiveLocal(changes, runCmd)
+				}
+				var liveAfter map[int]string
+				if hasESSIDUpdate && liveApplied {
+					liveAfter = captureLocalVFLiveESSIDByRow()
+				}
+				disRows := vfBatchDisabledRows(changes)
+				for _, u := range meta.Updates {
+					if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isStarsOnly(u.Val) {
+						if liveApplied && (disRows[u.Row] || liveAfter[u.Row] == u.Val) {
+							p.clearVFPendingSSID(u.Row)
+						} else {
+							p.recordVFPendingSSID(u.Row, u.Val, liveBefore[u.Row])
+							pendingReboot = true
+						}
 					}
 				}
 				if touchesWLAN {
 					p.refreshSSIDsCache("vf")
 				}
+				detailMsg := fmt.Sprintf("تم تطبيق %d إعداد على فودافون وحفظهم بنجاح", len(meta.Updates))
+				if len(vfCards) > 0 && !p.dryRun {
+					if liveApplied && !pendingReboot {
+						detailMsg = fmt.Sprintf("تم تطبيق %d إعداد واي فاي على فودافون فوراً وحفظهم بنجاح (بدون إعادة تشغيل)", len(meta.Updates))
+					} else if len(failedCards) > 0 || pendingReboot {
+						pendingReboot = true
+						detailMsg = fmt.Sprintf("⚠️ تم حفظ %d إعداد على فودافون، لكن تعذر التطبيق الفوري الكامل — قد يلزم إعادة التشغيل", len(meta.Updates))
+					}
+				}
 				p.logEvent("vf", "router", "ok",
 					fmt.Sprintf("تعديل إعدادات فودافون (H1601P) (%d حقل)", len(meta.Updates)),
 					strings.Join(parts, " | "))
 				writeJSON(w, http.StatusOK, map[string]interface{}{
-					"ok":    fmt.Sprintf("تم تطبيق %d إعداد على فودافون وحفظهم بنجاح", len(meta.Updates)),
-					"count": len(meta.Updates),
+					"ok":             detailMsg,
+					"detail":         detailMsg,
+					"count":          len(meta.Updates),
+					"live_applied":   liveApplied,
+					"pending_reboot": pendingReboot,
 				})
 				return
 			}

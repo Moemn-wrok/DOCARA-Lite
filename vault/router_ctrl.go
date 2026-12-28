@@ -2262,8 +2262,23 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 			}
 			cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set %s %d %s %s", u.Table, u.Row, u.Key, shellQuote(u.Val)))
 		}
+		changes := make([]wifiDBChange, 0, len(req.Updates))
+		hasWEWiFiPatch := false
+		for _, u := range req.Updates {
+			changes = append(changes, wifiDBChange{Table: u.Table, Row: u.Row, Key: u.Key, Val: u.Val})
+			if target == "we" && (strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANPSK")) {
+				hasWEWiFiPatch = true
+			}
+		}
 		var liveBefore map[int]string
-		if hasESSIDUpdate {
+		var weStates map[int]weLiveRowState
+		if target == "we" && hasWEWiFiPatch {
+			weStates = rc.captureWELiveRowStates()
+			liveBefore = make(map[int]string, len(weStates))
+			for rNo, st := range weStates {
+				liveBefore[rNo] = st.LiveESSID
+			}
+		} else if hasESSIDUpdate {
 			liveBefore = rc.captureLiveESSIDByRow(target)
 		}
 		if doSave {
@@ -2278,15 +2293,111 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 			if strings.EqualFold(u.Table, "WLANPSK") && (strings.EqualFold(u.Key, "KeyPassphrase") || strings.EqualFold(u.Key, "PreSharedKey")) {
 				rc.setCachedWiFiPass(target, u.Row, u.Val)
 			}
-			if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isMaskedStars(u.Val) {
-				rc.setPendingSSID(target, u.Row, u.Val, liveBefore[u.Row])
+		}
+		liveApplied := false
+		pendingReboot := false
+		detailMsg := fmt.Sprintf("تم تطبيق %d إعداد وحفظهم بنجاح", len(req.Updates))
+		if target == "we" && hasWEWiFiPatch {
+			cachedPass := make(map[int]string)
+			for _, ch := range changes {
+				if ch.Row >= 0 && ch.Row <= 9 {
+					if cp := rc.getCachedWiFiPass("we", ch.Row); cp != "" {
+						cachedPass[ch.Row] = cp
+					}
+				}
+			}
+			plan := buildWELiveWiFiPlan(changes, weStates, cachedPass)
+			var liveErr error
+			if len(plan.Cmds) > 0 {
+				var liveOut string
+				liveOut, liveErr = rc.execWELivePlanSerialized(plan.Cmds)
+				if liveOut != "" {
+					out = out + "\n" + liveOut
+				}
+				if liveErr == nil {
+					liveApplied = true
+				}
+			}
+			for rNo, wantSSID := range plan.PendingRows {
+				rc.setPendingSSID("we", rNo, wantSSID, liveBefore[rNo])
+				pendingReboot = true
+			}
+			for _, u := range req.Updates {
+				if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isMaskedStars(u.Val) {
+					if _, isPend := plan.PendingRows[u.Row]; isPend {
+						continue
+					}
+					if liveErr == nil && plan.AppliedRows[u.Row] {
+						rc.deletePendingSSID("we", u.Row)
+					} else {
+						rc.setPendingSSID("we", u.Row, u.Val, liveBefore[u.Row])
+						pendingReboot = true
+					}
+				}
+			}
+			switch {
+			case plan.NeedsPassCache:
+				pendingReboot = true
+				detailMsg = "⚠️ تم حفظ الاسم في قاعدة البيانات، لكن تردد 2.4GHz على WE يحتاج كلمة المرور لتطبيق الاسم فوراً دون كسر التشفير — اضغط «حفظ للعرض فقط» لكلمة المرور ثم أعد التطبيق، أو أعد تشغيل الراوتر."
+			case plan.SkippedOpen:
+				pendingReboot = true
+				detailMsg = "⚠️ تم الحفظ في قاعدة البيانات فقط — لتشغيل شبكة WE موقوفة فوراً بتشفير WPA2، أدخل كلمة المرور أو احفظها في الكاش أولاً، أو أعد تشغيل الراوتر."
+			case liveErr != nil:
+				pendingReboot = true
+				detailMsg = "⚠️ تم الحفظ في قاعدة البيانات، لكن تعذر التطبيق الفوري على الواي فاي — قد يلزم إعادة التشغيل"
+			case liveApplied && !pendingReboot:
+				detailMsg = "تم تطبيق إعدادات الواي فاي على WE فوراً وحفظها بنجاح (بدون إعادة تشغيل)"
+			}
+		} else if target == "vf" {
+			vfCards := vfAffectedCardsVault(changes)
+			if len(vfCards) > 0 {
+				var failedCards []int
+				liveApplied, _, failedCards = rc.applyVFChangesLive(changes)
+				var liveAfter map[int]string
+				if hasESSIDUpdate && liveApplied {
+					liveAfter = rc.captureLiveESSIDByRow("vf")
+				}
+				disRows := vfBatchDisabledRowsVault(changes)
+				for _, u := range req.Updates {
+					if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isMaskedStars(u.Val) {
+						if liveApplied && (disRows[u.Row] || liveAfter[u.Row] == u.Val) {
+							rc.deletePendingSSID("vf", u.Row)
+						} else {
+							rc.setPendingSSID("vf", u.Row, u.Val, liveBefore[u.Row])
+							pendingReboot = true
+						}
+					}
+				}
+				if liveApplied && !pendingReboot {
+					detailMsg = fmt.Sprintf("تم تطبيق %d إعداد واي فاي على فودافون فوراً وحفظهم بنجاح (بدون إعادة تشغيل)", len(req.Updates))
+				} else if len(failedCards) > 0 || pendingReboot {
+					pendingReboot = true
+					detailMsg = fmt.Sprintf("⚠️ تم حفظ %d إعداد على فودافون، لكن تعذر التطبيق الفوري الكامل — قد يلزم إعادة التشغيل", len(req.Updates))
+				}
+			} else if hasESSIDUpdate {
+				for _, u := range req.Updates {
+					if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isMaskedStars(u.Val) {
+						rc.setPendingSSID(target, u.Row, u.Val, liveBefore[u.Row])
+						pendingReboot = true
+					}
+				}
+			}
+		} else if hasESSIDUpdate {
+			for _, u := range req.Updates {
+				if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isMaskedStars(u.Val) {
+					rc.setPendingSSID(target, u.Row, u.Val, liveBefore[u.Row])
+					pendingReboot = true
+				}
 			}
 		}
-		log.Printf("Router %s db_batch applied (%d updates, save=%v)", target, len(req.Updates), doSave)
+		log.Printf("Router %s db_batch applied (%d updates, save=%v, live=%v, pending=%v)", target, len(req.Updates), doSave, liveApplied, pendingReboot)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"ok":     true,
-			"count":  len(req.Updates),
-			"output": out,
+			"ok":             true,
+			"count":          len(req.Updates),
+			"live_applied":   liveApplied,
+			"pending_reboot": pendingReboot,
+			"detail":         detailMsg,
+			"output":         out,
 		})
 
 	default:

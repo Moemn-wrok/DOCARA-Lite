@@ -1317,7 +1317,7 @@ async function loadRouterStatus(target){
     document.getElementById('r_ssids_wrap').innerHTML = ssids.map(function(ss){
       var pwPlaceholder = ss.pass_masked ? 'مخفية من الراوتر — اكتبها هنا للحفظ أو التغيير' : 'أدخل كلمة مرور الواي فاي';
       var cacheBtn = ss.pass_masked
-        ? '<button type="button" class="b-gray" onclick="cacheSSIDPass(' + ss.row + ',' + ss.psk_row + ')" title="يحفظ كلمة المرور الحالية للعرض بـ 👁️ دون تعديل الراوتر">حفظ للعرض فقط</button>'
+        ? '<button type="button" class="b-gray" onclick="cacheSSIDPass(' + ss.row + ',' + ss.psk_row + ')" title="يحفظ كلمة المرور الحالية للعرض بـ 👁️ والتطبيق الفوري لتغيير اسم شبكة WE 2.4GHz دون تعديل الراوتر">حفظ للعرض فقط</button>'
         : '';
       var pwHint = ss.pass_masked
         ? 'سياسة أمان ZTE تخفي كلمة المرور القديمة بـ *** عند القراءة الأولية؛ بمجرد حفظها أو تعديلها من هنا ستظهر دائماً بضغطة زر 👁️ إظهار.'
@@ -2161,7 +2161,8 @@ async function togglePort(row, ifname, enable){
 async function applyBatch(updates, label, forceExpert){
   if(!confirm('تأكيد تطبيق ' + label + ' على راوتر ' + curRouter.toUpperCase() + ' وحفظ الإعدادات؟')) return;
   if(forceExpert && !confirm('تأكيد مزدوج (وضع الخبير): هل أنت متأكد 100% من تعديل هذا الإعداد الحرج؟')) return;
-  toast('جارٍ التطبيق والحفظ...', false);
+  var isWlan = (updates || []).some(function(u){ return /^(WLANCfg|WLANPSK|WLANBase|WLANSetting)$/i.test(String(u.table || '')); });
+  toast(isWlan ? 'جارٍ التطبيق الفوري وحفظ إعدادات الواي فاي (قد يستغرق بضع ثوانٍ)...' : 'جارٍ التطبيق والحفظ...', false);
   var ok = await apiPost('/admin/api/router/apply', {target:curRouter, action:'db_batch', updates:updates, save:true, force_expert:!!forceExpert}, {skipOverview: true});
   if(ok){
     await loadRouterStatus(curRouter);

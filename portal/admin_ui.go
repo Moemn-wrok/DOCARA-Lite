@@ -27,6 +27,9 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#030914;background-i
 .panel{display:none;background:rgba(16,32,58,.84);border:1px solid rgba(0,210,255,.22);border-radius:14px;padding:16px;margin-bottom:14px}
 .panel.act{display:block}
 .ltr{direction:ltr;unicode-bidi:isolate;display:inline-block}
+div.ltr{display:block}
+.if-router-banner{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;border-radius:12px;padding:11px 14px;margin-bottom:12px;border:2px solid rgba(0,210,255,.45);background:linear-gradient(90deg,rgba(14,116,144,.25),rgba(15,23,42,.92))}
+.if-router-banner.we{border-color:rgba(192,132,252,.52);background:linear-gradient(90deg,rgba(109,40,217,.28),rgba(15,23,42,.92))}
 .bidi{direction:ltr;unicode-bidi:isolate;font-family:Consolas,monospace}
 td.ltr{display:table-cell !important;direction:ltr;unicode-bidi:plaintext;text-align:center;white-space:nowrap}
 .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -46,6 +49,10 @@ tr:hover td{background:rgba(0,210,255,.04)}
 .pill-warn{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;background:rgba(245,158,11,.18);color:#fcd34d;border:1px solid rgba(245,158,11,.45);white-space:nowrap}
 .pill-pri{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;background:rgba(0,210,255,.16);color:#7dd3fc;border:1px solid rgba(0,210,255,.4);white-space:nowrap}
 .pill-pur{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;background:rgba(168,85,247,.18);color:#d8b4fe;border:1px solid rgba(168,85,247,.42);white-space:nowrap}
+.pill-good{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;background:rgba(56,189,248,.18);color:#7dd3fc;border:1px solid rgba(56,189,248,.48);white-space:nowrap}
+.pill-weak{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;background:rgba(249,115,22,.20);color:#fdba74;border:1px solid rgba(249,115,22,.52);white-space:nowrap}
+.pill-blk{display:inline-block;padding:2px 9px;border-radius:99px;font-size:11px;font-weight:700;background:#020617;color:#94a3b8;border:1px solid #475569;white-space:nowrap}
+.stat-sub{font-size:10.5px;color:#94a3b8;margin-top:3px;line-height:1.45}
 .ka-presets{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 14px;align-items:center}
 .ka-presets span{font-size:11.5px;color:#94a3b8}
 .sec-box{border-top:1px solid rgba(56,189,248,.18);padding-top:14px;margin-top:18px}
@@ -101,6 +108,24 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 .port-box .rj{width:46px;height:36px;margin:0 auto 6px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:12px;color:#fff}
 .port-box.up .rj{background:#16a34a;box-shadow:0 0 12px rgba(34,197,94,.45)}
 .port-box.down .rj{background:#dc2626;box-shadow:0 0 10px rgba(239,68,68,.38)}
+.port-box.disabled{border-color:#475569;background:rgba(2,6,23,.94);opacity:.92}
+.port-box.disabled .rj{background:#020617;color:#94a3b8;border:2px solid #475569;box-shadow:inset 0 0 8px rgba(0,0,0,.85)}
+.port-rear-strip{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;background:linear-gradient(180deg,#0b1220,#050914);border:1px solid rgba(56,189,248,.22);border-radius:12px;padding:10px 14px;margin-bottom:10px}
+.port-rear-slots{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.rear-rj{min-width:68px;padding:6px 8px;border-radius:8px;text-align:center;font-size:10.5px;font-weight:800;border:2px solid #334155;cursor:pointer;transition:.15s}
+.rear-rj:hover{transform:translateY(-1px)}
+.rear-rj.up{background:#14532d;border-color:#22c55e;color:#dcfce7;box-shadow:0 0 10px rgba(34,197,94,.35)}
+.rear-rj.down{background:#7f1d1d;border-color:#ef4444;color:#fee2e2;box-shadow:0 0 8px rgba(239,68,68,.28)}
+.rear-rj.disabled{background:#020617;border-color:#475569;color:#94a3b8}
+.hw-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:10px;margin-bottom:12px}
+.hw-card{background:rgba(9,17,36,.86);border:1px solid rgba(56,189,248,.22);border-radius:11px;padding:11px 13px}
+.hw-card .hk{font-size:11.5px;color:#94a3b8;margin-bottom:4px;font-weight:700}
+.hw-card .hv{font-size:14.5px;color:#fff;font-weight:800}
+.hw-card .hs{font-size:11px;color:#cbd5e1;margin-top:4px;line-height:1.55}
+.hw-bar{height:6px;background:#1e293b;border-radius:99px;overflow:hidden;margin-top:6px}
+.hw-bar > i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,#0ea5e9,#22c55e)}
+.hw-bar > i.warn{background:linear-gradient(90deg,#f59e0b,#f97316)}
+.hw-bar > i.crit{background:linear-gradient(90deg,#ef4444,#b91c1c)}
 .port-box .pname{font-size:14px;font-weight:700;color:#fff}
 .port-box .pmeta{font-size:11.5px;color:#94a3b8;margin:4px 0 8px}
 .opt-card{background:rgba(9,17,36,.84);border:1px solid rgba(56,189,248,.2);border-radius:12px;padding:14px;margin-bottom:12px}
@@ -169,7 +194,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   <div class="stat"><div class="k">الحسابات / المتصلين</div><div class="v"><span id="st_users">0</span> / <span id="st_sess">0</span></div></div>
   <div class="stat"><div class="k">سرعة الخط (WAN)</div><div class="v ltr" id="st_wan">↓ 0 | ↑ 0</div></div>
   <div class="stat"><div class="k">سرعة المستخدمين</div><div class="v ltr" id="st_usr_spd">↓ 0 | ↑ 0</div></div>
-  <div class="stat"><div class="k">الراوتر (CPU / RAM)</div><div class="v ltr" id="st_sys">-</div></div>
+  <div class="stat"><div class="k">المعالج / الرام المتاحة / الحرارة</div><div class="v" id="st_sys">-</div><div class="stat-sub" id="st_sys_sub"></div></div>
   <div class="stat"><div class="k">البنج / الخزنة</div><div class="v ltr" id="st_ping">-</div></div>
   <div class="stat"><div class="k">توقيت القاهرة / اللوج</div><div class="v ltr" id="st_time">-</div></div>
 </div>
@@ -302,9 +327,11 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   <div id="router_err" class="err-box" style="display:none"></div>
   <div id="r_devinfo_bar" class="devinfo-bar" style="display:none"></div>
   <div id="router_summary" class="stats" style="margin-bottom:12px"></div>
+  <div id="r_hw_panel" class="hw-grid" style="display:none"></div>
 
   <div class="subtabs">
     <button class="subtab act" data-rsub="ports" onclick="showRSub('ports',this)">بورتات LAN والأجهزة</button>
+    <button class="subtab" data-rsub="interfaces" onclick="showRSub('interfaces',this)">واجهات الشبكة (Interfaces)</button>
     <button class="subtab" data-rsub="wifi" onclick="showRSub('wifi',this)">إعدادات الواي فاي</button>
     <button class="subtab" data-rsub="pon" onclick="showRSub('pon',this)">الفايبر PON &amp; VoIP (WE)</button>
     <button class="subtab" data-rsub="leds_creds" onclick="showRSub('leds_creds',this)">اللمبات 💡 وكلمات المرور 🔐</button>
@@ -316,8 +343,9 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   <!-- RSUB 1: PORTS -->
   <div id="rsub_ports" class="rsub act">
     <div class="ok-box">
-      <strong>حماية توصيلة الكابلين (Anti-Lockout 🛡️):</strong> الإطار <b>الأخضر</b> يعني كابل متصل وبورت فعّال، و<b>الأحمر</b> يعني لا يوجد كابل أو البورت موقوف. بورت البريدج المعزول (<span class="bidi">WE LAN1 ➔ VF WAN</span>) وبورت كابل الربط بين الراوترين محميان تلقائياً ضد الإغلاق لمنع فصل الإنترنت أو حدوث <span class="bidi">Network Loop</span>.
+<strong>دليل ألوان البورتات والتحكم الكامل:</strong> اللون <b style="color:#4ade80">الأخضر</b> = شغّال ومتصل بكابل، <b style="color:#f87171">الأحمر</b> = مفعّل لكن لا يوجد كابل، <b style="color:#cbd5e1;background:#020617;padding:1px 6px;border-radius:4px;border:1px solid #475569">الأسود</b> = معطّل هاردويرياً من السويتش (<span class="bidi">PHY Off</span>). يقوم النظام عند كل تشغيل بـ <b>توزيع ماكات متسلسلة فريدة تلقائياً</b> على بورتات السويتش لمنع <span class="bidi">MAC Flapping</span>، والتحكم مفتوح بالكامل على جميع البورتات (مع تأكيد مزدوج لبورت البريدج وكابل الربط).
     </div>
+    <div id="r_ports_rear" class="port-rear-strip" style="display:none"></div>
     <div id="r_ports_grid" class="ports-grid"></div>
     <div class="sec-box">
       <strong style="display:block;margin-bottom:8px;color:#7dd3fc">أجهزة الواي فاي المتصلة بهذا الراوتر حالياً (WLANAD)</strong>
@@ -327,6 +355,44 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
           <tbody id="r_clients_tb"></tbody>
         </table>
       </div>
+    </div>
+  </div>
+
+  <!-- RSUB 1.5: INTERFACES (MIKROTIK-STYLE LIVE CONTROL) -->
+  <div id="rsub_interfaces" class="rsub">
+    <div id="r_ifaces_banner" class="if-router-banner"></div>
+    <div class="ok-box">
+      <strong>مركز واجهات الشبكة (<span class="bidi">Interfaces</span> — تحكم كامل بأسلوب <span class="bidi">MikroTik</span>):</strong> يعرض جميع واجهات الإيثرنت والواي فاي والـ <span class="bidi">Bridge</span> وخط الإنترنت (<span class="bidi">WAN / PPP / PON</span>) بالسرعة الحية للتحميل والرفع، مع إمكانية تشغيل أو تعطيل الواجهات وتخصيص الاسم وعنوان <span class="bidi">MAC</span> وسرعة الربط والـ <span class="bidi">MTU</span> مع <b>التطبيق التلقائي عند كل تشغيل للراوتر</b>.
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+      <div class="row-btns" style="justify-content:flex-start">
+        <button type="button" class="b-blue if-flt" data-ift="all" onclick="setIfaceFilter('all',this)">الكل</button>
+        <button type="button" class="b-gray if-flt" data-ift="ethernet" onclick="setIfaceFilter('ethernet',this)">بورتات الإيثرنت</button>
+        <button type="button" class="b-gray if-flt" data-ift="wifi" onclick="setIfaceFilter('wifi',this)">واجهات الواي فاي</button>
+        <button type="button" class="b-gray if-flt" data-ift="wan" onclick="setIfaceFilter('wan',this)">WAN &amp; Bridge</button>
+      </div>
+      <div class="row-btns">
+        <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:12px;color:#cbd5e1">
+          <input type="checkbox" id="if_live_auto" style="width:auto" onchange="toggleIfaceAutoRefresh(this.checked)"> تحديث حي تلقائي (كل 4 ثوانٍ)
+        </label>
+        <button type="button" class="b-green" onclick="loadRouterStatus(curRouter, true)">🔄 تحديث الآن</button>
+      </div>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>الواجهة / الاسم</th>
+            <th>الحالة</th>
+            <th>الربط / التردد</th>
+            <th>عنوان MAC / MTU</th>
+            <th>السرعة الحية (↓ تحميل / ↑ رفع)</th>
+            <th>إجمالي البيانات</th>
+            <th>التحكم والإعدادات</th>
+          </tr>
+        </thead>
+        <tbody id="r_ifaces_tb"></tbody>
+      </table>
     </div>
   </div>
 
@@ -956,6 +1022,94 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
     <div id="rb_modal_msg" class="ok-box" style="text-align:right;margin-top:10px">جاري حفظ الأرصدة وتأكيد الإعدادات...</div>
     <div id="rb_modal_timer" class="hint ltr" style="margin-top:8px">Elapsed: 0s</div>
     <button type="button" class="b-gray" id="rb_modal_close" style="display:none;margin-top:10px" onclick="document.getElementById('rebootmodal').style.display='none'">إغلاق</button>
+  </div>
+</div>
+
+<!-- PORT & INTERFACE CONFIGURATION MODAL (v7.4) -->
+<div id="ifcfgmodal" class="modal">
+  <div class="mbox" style="max-width:540px">
+    <h3 id="ifm_title">⚙️ إعدادات البورت / الواجهة</h3>
+    <div id="ifm_prot_warn" class="warn-box" style="display:none"></div>
+    <input type="hidden" id="ifm_ifname">
+    <input type="hidden" id="ifm_type">
+    <input type="hidden" id="ifm_row" value="-1">
+
+    <div class="two-col">
+      <div>
+        <label>اسم العرض المخصّص (Alias)</label>
+        <input id="ifm_alias" type="text" maxlength="32" placeholder="مثال: لابتوب المكتب أو LAN1">
+        <span class="set-desc">يمكنك كتابة اسم عربي أو إنجليزي لتسهيل تمييز البورت أو الواجهة داخل اللوحة.</span>
+      </div>
+      <div>
+        <label>حجم الحزمة الأقصى (MTU)</label>
+        <input id="ifm_mtu" type="number" min="576" max="9600" placeholder="1500" style="direction:ltr">
+        <span class="set-desc">القيمة الافتراضية 1500 للإيثرنت والواي فاي (النطاق المقبول 576 إلى 9600).</span>
+      </div>
+    </div>
+
+    <div id="ifm_mac_wrap" style="margin-top:10px">
+      <label>عنوان MAC المخصّص (اختياري)</label>
+      <div class="pw-row">
+        <input id="ifm_mac" type="text" placeholder="XX:XX:XX:XX:XX:XX" style="direction:ltr;font-family:Consolas,monospace">
+        <button type="button" class="pw-btn" onclick="genRandomUnicastMAC()">🎲 عشوائي</button>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#fcd34d;margin-top:6px;font-size:11.5px">
+        <input id="ifm_reset_mac" type="checkbox" style="width:auto"> إلغاء تخصيص MAC والعودة للعنوان الأصلي للراوتر عند إعادة التشغيل
+      </label>
+      <span class="set-desc">يُشترط أن يكون عنوان Unicast صالحاً (الرقم الثاني في أول خانة زوجي مثل 02 أو 74). يُطبّق فوراً ويُحفظ للتطبيق التلقائي عند الإقلاع.</span>
+    </div>
+
+    <div id="ifm_en_wrap" class="tog-item" style="margin-top:10px">
+      <label><input id="ifm_enable" type="checkbox"> <b>تفعيل البورت / الواجهة هاردويرياً (PHY ON)</b></label>
+      <span class="set-desc">عند إزالة العلامة يتم فصل البورت فعلياً من شريحة السويتش وتنطفئ اللمبة الخاصة به ويظهر باللون الأسود.</span>
+    </div>
+
+    <div id="ifm_eth_wrap" style="margin-top:10px;border-top:1px solid rgba(56,189,248,.18);padding-top:10px">
+      <div class="two-col">
+        <div>
+          <label>سرعة الربط (Link Speed)</label>
+          <select id="ifm_speed" style="direction:ltr">
+            <option value="0">Auto (تلقائي — مُوصى به)</option>
+            <option value="3">1000 Mbps (Gigabit)</option>
+            <option value="2">100 Mbps (Fast Ethernet)</option>
+            <option value="1">10 Mbps</option>
+          </select>
+          <span class="set-desc">تحديد سرعة التفاوض الهاردويري للبورت مباشرة عبر <span class="bidi">switch_mgr</span>.</span>
+        </div>
+        <div>
+          <label>وضع الإرسال (Duplex Mode)</label>
+          <select id="ifm_duplex" style="direction:ltr">
+            <option value="0">Auto (تلقائي)</option>
+            <option value="2">Full Duplex (ثنائي الاتجاه)</option>
+            <option value="1">Half Duplex (أحادي الاتجاه)</option>
+          </select>
+          <span class="set-desc">يُفضّل تركه Auto أو Full Duplex لأعلى سرعة واستقرار.</span>
+        </div>
+      </div>
+      <div class="toggles-grid" style="margin-top:8px">
+        <div class="tog-item">
+          <label><input id="ifm_isolate" type="checkbox"> عزل البورت (<span class="bidi">Port Isolation</span>)</label>
+          <span class="set-desc">يمنع الاتصال المباشر بين أجهزة هذا البورت وبقية بورتات LAN.</span>
+        </div>
+        <div class="tog-item">
+          <label><input id="ifm_flow" type="checkbox"> التحكم في التدفق (<span class="bidi">Flow Control</span>)</label>
+          <span class="set-desc">ينظّم تدفق الحزم لتقليل الفقد عند الضغط العالي.</span>
+        </div>
+        <div class="tog-item">
+          <label><input id="ifm_eee" type="checkbox"> توفير الطاقة (<span class="bidi">EEE 802.3az</span>)</label>
+          <span class="set-desc">يقلل استهلاك طاقة البورت عند الخمول (أغلقه إن لاحظت بطء استيقاظ).</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="ok-box" style="margin-top:10px;margin-bottom:0;font-size:11.5px">
+      💾 <b>الحفظ والتطبيق التلقائي عند التشغيل:</b> جميع التعديلات تُطبّق فوراً وتُحفظ في خزنة WE ليقوم النظام بتطبيقها أوتوماتيكياً بعد أي انقطاع كهرباء أو إعادة تشغيل.
+    </div>
+
+    <div class="row-btns" style="margin-top:14px">
+      <button type="button" class="b-green" style="flex:1" onclick="submitIfaceCfg()">💾 تطبيق وحفظ فوري</button>
+      <button type="button" class="b-gray" onclick="closeIfaceModal()">إغلاق</button>
+    </div>
   </div>
 </div>
 

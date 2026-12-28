@@ -160,20 +160,20 @@ type Portal struct {
 	saveCh          chan struct{}
 	usersCfg        map[string]UserConfig
 	state           PersistentState
-	sessions        map[string]*Session              // key: IP
-	logoutReceipts  map[string]*LogoutReceipt        // key: IP
-	userBaseUsed    map[string]uint64                // key: username (session-batch baseline)
-	blockedDnIPs    map[string]time.Time             // key: IP (temporary download DROP after kick/logout)
-	fwQueue         []fwAction                       // FIFO queue drained under fwMu outside p.mu
+	sessions        map[string]*Session       // key: IP
+	logoutReceipts  map[string]*LogoutReceipt // key: IP
+	userBaseUsed    map[string]uint64         // key: username (session-batch baseline)
+	blockedDnIPs    map[string]time.Time      // key: IP (temporary download DROP after kick/logout)
+	fwQueue         []fwAction                // FIFO queue drained under fwMu outside p.mu
 	fwSeq           uint64
-	natInsertIdx    int                              // dynamic rule index in DOCARA_NAT (guarded by fwMu)
-	fwdInsertIdx    int                              // dynamic rule index in DOCARA_FWD (guarded by fwMu)
-	fwdDnInsertIdx  int                              // dynamic rule index in DOCARA_FWD_DN (guarded by fwMu)
+	natInsertIdx    int // dynamic rule index in DOCARA_NAT (guarded by fwMu)
+	fwdInsertIdx    int // dynamic rule index in DOCARA_FWD (guarded by fwMu)
+	fwdDnInsertIdx  int // dynamic rule index in DOCARA_FWD_DN (guarded by fwMu)
 	vpnDomains      []string
 	activeConns     map[string]map[net.Conn]struct{} // key: IP
 	totalConns      atomic.Int32
-	vpnLimiters     map[string]*userRateLimiter      // key: username
-	userBudgets     map[string]*userQuotaBudget      // key: username (live atomic byte budget)
+	vpnLimiters     map[string]*userRateLimiter // key: username
+	userBudgets     map[string]*userQuotaBudget // key: username (live atomic byte budget)
 	quotaCheckCh    chan struct{}
 	userMarkID      map[string]int // key: username -> 10..999
 	nextMarkID      int
@@ -209,26 +209,26 @@ type Portal struct {
 	pinFailCnt      int
 
 	// Cairo Time Server, Unified Event Log & Dual-Router Telemetry
-	timeSynced   bool
-	timeSource   string
-	bootEpochUTC time.Time
-	lastTimeSync time.Time
-	weTimeSynced bool
-	events       []EventEntry
-	nextEventID  int64
-	eventsDirty  bool
+	timeSynced      bool
+	timeSource      string
+	bootEpochUTC    time.Time
+	lastTimeSync    time.Time
+	weTimeSynced    bool
+	events          []EventEntry
+	nextEventID     int64
+	eventsDirty     bool
 	vfAPBands       map[string]string
 	vfSSIDNames     []string
 	weSSIDNames     []string
 	ssidCache       map[string]PendingSSIDEntry
 	ssidCacheLoaded bool
 	wifiClients     map[string]WiFiClientSnap // key: "vf|MAC" or "we|MAC"
-	wifiByMAC    map[string]WiFiClientSnap // key: MAC
-	activeTelnet map[string]bool           // key: "ip:port"
+	wifiByMAC       map[string]WiFiClientSnap // key: MAC
+	activeTelnet    map[string]bool           // key: "ip:port"
 }
 
 const (
-	appVersion    = "v7.3.3-public"
+	appVersion    = "v7.4.0-public"
 	mbBytes       = 1000 * 1000
 	gbBytes       = 1000 * 1000 * 1000
 	soOriginalDst = 80
@@ -711,49 +711,49 @@ func main() {
 	}
 
 	p := &Portal{
-		cfgPath:        *cfgPath,
-		logPath:        *logPath,
-		cfg:            cfg,
-		dryRun:         *dryRun,
-		vaultURL:       resolvedVault,
-		vaultToken:     cfg.VaultToken,
-		vaultClient:    newLANHTTPClient(65 * time.Second),
-		probeClient:    newLANHTTPClient(4500 * time.Millisecond),
-		otaClient:      newLANHTTPClient(120 * time.Second),
-		saveCh:         make(chan struct{}, 1),
-		usersCfg:       make(map[string]UserConfig),
-		sessions:       make(map[string]*Session),
-		logoutReceipts: make(map[string]*LogoutReceipt),
-		userBaseUsed:   make(map[string]uint64),
-		blockedDnIPs:   make(map[string]time.Time),
-		natInsertIdx:   3,
-		fwdInsertIdx:   3,
-		fwdDnInsertIdx: 3,
-		vpnDomains:     normalizeDomains(cfg.VPNSNIDomains),
-		activeConns:    make(map[string]map[net.Conn]struct{}),
-		vpnLimiters:    make(map[string]*userRateLimiter),
-		userBudgets:    make(map[string]*userQuotaBudget),
-		quotaCheckCh:   make(chan struct{}, 1),
-		userMarkID:     make(map[string]int),
-		nextMarkID:     10,
-		qosEngine:      "disabled",
-		pingStr:        "...",
-		pingWakeCh:     make(chan struct{}, 1),
+		cfgPath:         *cfgPath,
+		logPath:         *logPath,
+		cfg:             cfg,
+		dryRun:          *dryRun,
+		vaultURL:        resolvedVault,
+		vaultToken:      cfg.VaultToken,
+		vaultClient:     newLANHTTPClient(65 * time.Second),
+		probeClient:     newLANHTTPClient(4500 * time.Millisecond),
+		otaClient:       newLANHTTPClient(120 * time.Second),
+		saveCh:          make(chan struct{}, 1),
+		usersCfg:        make(map[string]UserConfig),
+		sessions:        make(map[string]*Session),
+		logoutReceipts:  make(map[string]*LogoutReceipt),
+		userBaseUsed:    make(map[string]uint64),
+		blockedDnIPs:    make(map[string]time.Time),
+		natInsertIdx:    3,
+		fwdInsertIdx:    3,
+		fwdDnInsertIdx:  3,
+		vpnDomains:      normalizeDomains(cfg.VPNSNIDomains),
+		activeConns:     make(map[string]map[net.Conn]struct{}),
+		vpnLimiters:     make(map[string]*userRateLimiter),
+		userBudgets:     make(map[string]*userQuotaBudget),
+		quotaCheckCh:    make(chan struct{}, 1),
+		userMarkID:      make(map[string]int),
+		nextMarkID:      10,
+		qosEngine:       "disabled",
+		pingStr:         "...",
+		pingWakeCh:      make(chan struct{}, 1),
 		usbStatus:       "INIT",
 		devNames:        make(map[string]string),
 		dhcpHosts:       make(map[string]string),
 		hostLookupTried: make(map[string]time.Time),
 		adminTokens:     make(map[string]time.Time),
-		tgClient:       newIPv4HTTPClient(25 * time.Second),
-		tgAlertCh:      make(chan struct{}, 1),
-		tgPinCh:        make(chan struct{}, 1),
-		tgReloadCh:     make(chan struct{}, 1),
-		vfAPBands:      make(map[string]string),
-		vfSSIDNames:    []string{},
-		weSSIDNames:    []string{},
-		wifiClients:    make(map[string]WiFiClientSnap),
-		wifiByMAC:      make(map[string]WiFiClientSnap),
-		activeTelnet:   make(map[string]bool),
+		tgClient:        newIPv4HTTPClient(25 * time.Second),
+		tgAlertCh:       make(chan struct{}, 1),
+		tgPinCh:         make(chan struct{}, 1),
+		tgReloadCh:      make(chan struct{}, 1),
+		vfAPBands:       make(map[string]string),
+		vfSSIDNames:     []string{},
+		weSSIDNames:     []string{},
+		wifiClients:     make(map[string]WiFiClientSnap),
+		wifiByMAC:       make(map[string]WiFiClientSnap),
+		activeTelnet:    make(map[string]bool),
 	}
 
 	seenStartupUsers := make(map[string]string, len(cfg.Users))
@@ -892,9 +892,11 @@ func main() {
 	mux.HandleFunc("/admin/api/router/pon_voip", p.handleAdminRouterPONVoIP)
 	mux.HandleFunc("/admin/api/router/leds", p.handleAdminRouterLEDs)
 	mux.HandleFunc("/admin/api/router/creds", p.handleAdminRouterCreds)
-mux.HandleFunc("/admin/api/router/reboot", p.handleAdminRouterReboot)
-mux.HandleFunc("/admin/api/router/wan_apply", p.handleAdminRouterWANApply)
-mux.HandleFunc("/admin/api/router/wan_cache", p.handleAdminRouterWANCache)
+	mux.HandleFunc("/admin/api/router/reboot", p.handleAdminRouterReboot)
+	mux.HandleFunc("/admin/api/router/wan_apply", p.handleAdminRouterWANApply)
+	mux.HandleFunc("/admin/api/router/wan_cache", p.handleAdminRouterWANCache)
+	mux.HandleFunc("/admin/api/router/iface_cfg", p.handleAdminRouterIfaceCfg)
+	mux.HandleFunc("/admin/api/router/seq_macs", p.handleAdminRouterSeqMACs)
 
 	// OTA System Upgrade & Rollback API (v7.1)
 	mux.HandleFunc("/admin/api/ota/status", p.handleAdminOTAStatus)
@@ -933,6 +935,7 @@ mux.HandleFunc("/admin/api/router/wan_cache", p.handleAdminRouterWANCache)
 	go p.timeSyncLoop()
 	go p.eventLogSaveLoop()
 	go p.dualRouterMonitorLoop()
+	go p.applySavedVFProfilesOnBoot()
 	go p.pingLoop()
 	go p.accountingLoop()
 	go p.keepaliveLoop()

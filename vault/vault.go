@@ -31,9 +31,9 @@ import (
 )
 
 const (
-	vaultVersion      = "v7.3.3-public"
-	defaultMountPoint = "/mnt/usb1_1_1"
-	defaultMountOpts  = "rw,nosuid,nodev,noexec,noatime,nodiratime,fmask=0111,dmask=0000,allow_utime=0022,codepage=936,iocharset=utf8,shortname=mixed,errors=remount-ro"
+	vaultVersion       = "v7.4.0-public"
+	defaultMountPoint  = "/mnt/usb1_1_1"
+	defaultMountOpts   = "rw,nosuid,nodev,noexec,noatime,nodiratime,fmask=0111,dmask=0000,allow_utime=0022,codepage=936,iocharset=utf8,shortname=mixed,errors=remount-ro"
 	maxUploadBytes     = 32 << 20 // 32 MB
 	maxTFTPConcurrent  = 4
 	maxTFTPPerMinIP    = 12
@@ -286,8 +286,11 @@ func main() {
 	mux.HandleFunc("/router/leds", v.ctrl.handleLEDs)
 	mux.HandleFunc("/router/creds", v.ctrl.handleCreds)
 	mux.HandleFunc("/router/test_vf", v.ctrl.handleTestVF)
-mux.HandleFunc("/router/reboot", v.ctrl.handleReboot)
-mux.HandleFunc("/router/wan_cache", v.ctrl.handleWANCache)
+	mux.HandleFunc("/router/reboot", v.ctrl.handleReboot)
+	mux.HandleFunc("/router/wan_cache", v.ctrl.handleWANCache)
+	mux.HandleFunc("/router/iface_cfg", v.ctrl.handleIfaceCfg)
+	mux.HandleFunc("/router/iface_profile", v.ctrl.handleIfaceProfile)
+	mux.HandleFunc("/router/seq_macs", v.ctrl.handleSeqMACs)
 
 	// OTA System Upgrade & Rollback API (v7.1 — Zero-RAM Streaming)
 	mux.HandleFunc("/ota/status", v.handleOTAStatus)
@@ -311,6 +314,7 @@ mux.HandleFunc("/router/wan_cache", v.ctrl.handleWANCache)
 	}
 	log.Printf("DOCARA-Vault %s started (HTTP :%d | TFTP :%d | Auth=%s | DHCP=%v | USB: %s | OK=%v)",
 		vaultVersion, *httpPort, *tftpPort, authState, v.dhcp.IsRunning(), st.Mnt, st.OK)
+	go v.ctrl.applySavedWEProfilesOnBoot()
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatalf("HTTP server failed: %v", err)
 	}

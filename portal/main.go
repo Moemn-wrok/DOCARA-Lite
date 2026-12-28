@@ -892,6 +892,9 @@ func main() {
 	mux.HandleFunc("/admin/api/router/pon_voip", p.handleAdminRouterPONVoIP)
 	mux.HandleFunc("/admin/api/router/leds", p.handleAdminRouterLEDs)
 	mux.HandleFunc("/admin/api/router/creds", p.handleAdminRouterCreds)
+mux.HandleFunc("/admin/api/router/reboot", p.handleAdminRouterReboot)
+mux.HandleFunc("/admin/api/router/wan_apply", p.handleAdminRouterWANApply)
+mux.HandleFunc("/admin/api/router/wan_cache", p.handleAdminRouterWANCache)
 
 	// OTA System Upgrade & Rollback API (v7.1)
 	mux.HandleFunc("/admin/api/ota/status", p.handleAdminOTAStatus)

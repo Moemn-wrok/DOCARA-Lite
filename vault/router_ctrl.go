@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -617,15 +618,27 @@ func (rc *RouterController) vfExecWithCreds(host, user, pass, cmd string, timeou
 	return strings.TrimSpace(rawOut), nil
 }
 
-func (rc *RouterController) weExec(cmd string) (string, error) {
-	c := exec.Command("/bin/sh", "-c", cmd)
+func (rc *RouterController) weExecTimeout(cmd string, timeout time.Duration) (string, error) {
+	if timeout <= 0 {
+		timeout = 20 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	c := exec.CommandContext(ctx, "/bin/sh", "-c", cmd)
 	out, err := c.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return strings.TrimSpace(string(out)), fmt.Errorf("we command timed out after %v", timeout)
+	}
 	return strings.TrimSpace(string(out)), err
+}
+
+func (rc *RouterController) weExec(cmd string) (string, error) {
+	return rc.weExecTimeout(cmd, 20*time.Second)
 }
 
 func (rc *RouterController) execTarget(target, cmd string, timeout time.Duration) (string, error) {
 	if target == "we" {
-		return rc.weExec(cmd)
+		return rc.weExecTimeout(cmd, timeout)
 	}
 	return rc.vfExec(cmd, timeout)
 }
@@ -2298,14 +2311,7 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 		pendingReboot := false
 		detailMsg := fmt.Sprintf("تم تطبيق %d إعداد وحفظهم بنجاح", len(req.Updates))
 		if target == "we" && hasWEWiFiPatch {
-			cachedPass := make(map[int]string)
-			for _, ch := range changes {
-				if ch.Row >= 0 && ch.Row <= 9 {
-					if cp := rc.getCachedWiFiPass("we", ch.Row); cp != "" {
-						cachedPass[ch.Row] = cp
-					}
-				}
-			}
+			cachedPass := rc.resolveWEPasswordsForRows(changes, weStates)
 			plan := buildWELiveWiFiPlan(changes, weStates, cachedPass)
 			var liveErr error
 			if len(plan.Cmds) > 0 {

@@ -116,3 +116,20 @@ func TestLiveWiFi_WEMissingStateFallsBackSafely(t *testing.T) {
 		t.Fatalf("missing live state must skip runtime commands safely: %+v", plan)
 	}
 }
+
+func TestLiveWiFi_WEPSKRowViewNameAlignment(t *testing.T) {
+	states := map[int]weLiveRowState{
+		0: {Row: 0, PSKRow: 2, HasPSKRow: true, IfName: "wlan0", IsUp: true, LiveESSID: "DOCARA"},
+	}
+	plan := buildWELiveWiFiPlan([]wifiDBChange{
+		{Table: "WLANCfg", Row: 0, Key: "ESSID", Val: "DOCARA_ALIGNED"},
+		{Table: "WLANPSK", Row: 2, Key: "KeyPassphrase", Val: "AlignedPass99"},
+	}, states, nil)
+	if !plan.AppliedRows[0] || len(plan.PendingRows) != 0 {
+		t.Fatalf("expected ViewName-aligned PSK row 2 to apply to WLANCfg row 0: %+v", plan)
+	}
+	joined := strings.Join(plan.Cmds, " && ")
+	if !strings.Contains(joined, "WPAPSK=AlignedPass99") || !strings.Contains(joined, "SSID=DOCARA_ALIGNED") {
+		t.Fatalf("missing aligned SSID/WPAPSK commands: %s", joined)
+	}
+}

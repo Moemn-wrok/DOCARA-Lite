@@ -16,6 +16,8 @@ type wifiDBChange struct {
 
 type weLiveRowState struct {
 	Row       int
+	PSKRow    int
+	HasPSKRow bool
 	IfName    string
 	IsUp      bool
 	LiveESSID string
@@ -265,7 +267,14 @@ func buildWELiveWiFiPlan(changes []wifiDBChange, states map[int]weLiveRowState, 
 		case "wlanpsk":
 			if key == "keypassphrase" || key == "presharedkey" {
 				if ch.Val != "" && !wifiLiveIsMasked(ch.Val) {
-					p := getPatch(ch.Row)
+					targetRow := ch.Row
+					for rNo, st := range states {
+						if st.HasPSKRow && st.PSKRow == ch.Row {
+							targetRow = rNo
+							break
+						}
+					}
+					p := getPatch(targetRow)
 					p.wantPass = ch.Val
 				}
 			}

@@ -399,3 +399,89 @@ var reASCIIAlias = regexp.MustCompile(`^[A-Za-z0-9_-]{1,24}$`)
 func isSafeASCIIAlias(s string) bool {
 	return reASCIIAlias.MatchString(strings.TrimSpace(s))
 }
+
+func incrementMACPreservingOUI(baseMAC string, step uint32) (string, error) {
+	norm, err := validateCustomMAC(baseMAC)
+	if err != nil {
+		return "", err
+	}
+	parts := strings.Split(norm, ":")
+	var b [6]byte
+	for i := 0; i < 6; i++ {
+		v, err := strconv.ParseUint(parts[i], 16, 8)
+		if err != nil {
+			return "", err
+		}
+		b[i] = byte(v)
+	}
+	nic := (uint32(b[3]) << 16) | (uint32(b[4]) << 8) | uint32(b[5])
+	nic = (nic + step) & 0xFFFFFF
+	return fmt.Sprintf("%02X:%02X:%02X:%02X:%02X:%02X", b[0], b[1], b[2], byte(nic>>16), byte(nic>>8), byte(nic)), nil
+}
+
+func parseSetmacMAC1(raw string) string {
+	for _, ln := range strings.Split(raw, "\n") {
+		if strings.Contains(ln, "MAC1") && strings.Contains(ln, "is set to") {
+			idx := strings.Index(ln, "is set to")
+			f := strings.Fields(strings.TrimSpace(ln[idx+len("is set to"):]))
+			if len(f) >= 6 {
+				cand := strings.ToUpper(strings.Join(f[:6], ":"))
+				if m, err := validateCustomMAC(cand); err == nil {
+					return m
+				}
+			}
+		}
+	}
+	return ""
+}
+
+// computeSequentialPortMACs pins the first ethernet port (eth0) to baseMAC and assigns
+// consecutive OUI-preserving MACs to remaining ports, skipping reserved non-eth MACs
+// (such as wlan5g0/wlan5/nbif0) while respecting any explicit user MAC overrides.
+func computeSequentialPortMACs(baseMAC string, ethIfaces []string, reservedMACs map[string]bool, userOverrides map[string]string) map[string]string {
+	out := make(map[string]string)
+	base, err := validateCustomMAC(baseMAC)
+	if err != nil || len(ethIfaces) == 0 {
+		return out
+	}
+	used := make(map[string]bool)
+	for m, ok := range reservedMACs {
+		if ok {
+			if nm, err := validateCustomMAC(m); err == nil {
+				used[nm] = true
+			}
+		}
+	}
+	for _, ifn := range ethIfaces {
+		if ov, ok := userOverrides[ifn]; ok && strings.TrimSpace(ov) != "" {
+			if nm, err := validateCustomMAC(ov); err == nil {
+				out[ifn] = nm
+				used[nm] = true
+			}
+		}
+	}
+	var step uint32 = 1
+	for i, ifn := range ethIfaces {
+		if _, already := out[ifn]; already {
+			continue
+		}
+		if i == 0 {
+			out[ifn] = base
+			used[base] = true
+			continue
+		}
+		for tries := 0; tries < 64; tries++ {
+			cand, err := incrementMACPreservingOUI(base, step)
+			step++
+			if err != nil {
+				break
+			}
+			if cand != base && !used[cand] {
+				out[ifn] = cand
+				used[cand] = true
+				break
+			}
+		}
+	}
+	return out
+}

@@ -274,9 +274,8 @@ func (p *Portal) collectLocalVFInterfaces(ports []map[string]interface{}, ssidsA
 					"is_peer":    pt["is_peer_link"],
 				}
 			}
-			if peerIf != "" && strings.EqualFold(name, peerIf) {
-				protected = true
-			}
+			// Physical ethernet ports unlocked (v7.4) — peer/bridge roles remain annotated for UI double-confirm
+			_ = peerIf
 		} else if itype == "wifi" {
 			canToggle = true
 			canMAC = true
@@ -377,14 +376,15 @@ func applyLocalVFEthPortHardware(portRow int, ifname string, enable bool, doSave
 func applyLocalMACChange(ifname, newMAC string, keepUp bool) error {
 	var script string
 	if keepUp {
+		// Try live zero-drop MAC change first (verified RC=0 on ZTE ZX279128S); fallback to down/set/up only if driver demands it.
 		script = fmt.Sprintf(
-			"ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s); RC=$?; ifconfig %s up; exit $RC",
-			ifname, ifname, newMAC, ifname, newMAC, ifname,
+			"ip link set dev %s address %s || (ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s); RC=$?; ifconfig %s up; exit $RC)",
+			ifname, newMAC, ifname, ifname, newMAC, ifname, newMAC, ifname,
 		)
 	} else {
 		script = fmt.Sprintf(
-			"ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s)",
-			ifname, ifname, newMAC, ifname, newMAC,
+			"ip link set dev %s address %s || (ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s))",
+			ifname, newMAC, ifname, ifname, newMAC, ifname, newMAC,
 		)
 	}
 	out, err := runCmdTimeout(8*time.Second, "/bin/sh", "-c", script)
@@ -495,12 +495,7 @@ func (p *Portal) handleAdminRouterIfaceCfg(w http.ResponseWriter, r *http.Reques
 	defer localIfaceCfgMu.Unlock()
 
 	itype := classifyInterfaceType(ifn)
-	isProtected := itype == "bridge" || itype == "wan"
-	if weIP := p.vaultHostIP(); weIP != "" {
-		if peerIf := detectLocalPeerIface(weIP); peerIf != "" && strings.EqualFold(peerIf, ifn) {
-			isProtected = true
-		}
-	}
+	isProtected := itype == "bridge" || itype == "wan" // Physical eth ports unlocked (v7.4)
 	ethRow := req.Row
 	curDBSpeed, curDBDuplex := -1, -1
 	curDBEn := true
@@ -518,9 +513,6 @@ func (p *Portal) handleAdminRouterIfaceCfg(w http.ResponseWriter, r *http.Reques
 					curDBAlias = strings.TrimSpace(pr.Fields["AliasName"])
 					curDBSpeed, _ = strconv.Atoi(strings.TrimSpace(pr.Fields["MaxBitRate"]))
 					curDBDuplex, _ = strconv.Atoi(strings.TrimSpace(pr.Fields["DuplexMode"]))
-					if pr.Fields["UpStream"] == "1" || strings.Contains(strings.ToUpper(pr.Fields["AliasName"]), "WAN") {
-						isProtected = true
-					}
 					break
 				}
 			}
@@ -643,7 +635,18 @@ func (p *Portal) handleAdminRouterIfaceCfg(w http.ResponseWriter, r *http.Reques
 			ov.Enable = req.Enable
 		}
 	} else if itype == "wifi" {
-		if req.Alias != "" {
+		curWifiESSID := ""
+		if req.Row >= 0 && req.Row <= 16 {
+			if wcRaw, err := runCmdTimeout(5*time.Second, "sendcmd", "1", "DB", "p", "WLANCfg"); err == nil {
+				for _, wr := range parseLocalXMLRows(wcRaw) {
+					if wr.No == req.Row {
+						curWifiESSID = strings.TrimSpace(wr.Fields["ESSID"])
+						break
+					}
+				}
+			}
+		}
+		if req.Alias != "" && req.Alias != ov.Alias && !strings.EqualFold(req.Alias, curWifiESSID) && !strings.EqualFold(req.Alias, ifn) {
 			ov.Alias = req.Alias
 			notes = append(notes, "الاسم="+req.Alias)
 		}
@@ -709,6 +712,121 @@ func (p *Portal) handleAdminRouterIfaceCfg(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func detectLocalVFFactoryBaseMAC() string {
+	// wlan0 always keeps factory base MAC on H1601P; eth0 is pinned to base MAC too
+	for _, path := range []string{"/sys/class/net/wlan0/address", "/sys/class/net/eth0/address"} {
+		if b, err := os.ReadFile(path); err == nil {
+			if m, err := validateCustomMAC(string(b)); err == nil {
+				return m
+			}
+		}
+	}
+	if out, err := runCmdTimeout(5*time.Second, "setmac", "show2"); err == nil {
+		if m := parseSetmacMAC1(out); m != "" {
+			return m
+		}
+	}
+	return ""
+}
+
+func (p *Portal) applyLocalVFSequentialPortMACs(profiles map[string]IfaceOverride) (int, map[string]string, error) {
+	if p.dryRun {
+		return 0, nil, fmt.Errorf("غير متاح في وضع Dry-Run")
+	}
+	baseMAC := detectLocalVFFactoryBaseMAC()
+	if baseMAC == "" {
+		return 0, nil, fmt.Errorf("تعذر قراءة الماك الأصلي لراوتر فودافون")
+	}
+	entries, err := os.ReadDir("/sys/class/net")
+	if err != nil {
+		return 0, nil, err
+	}
+	reserved := make(map[string]bool)
+	ethIfs := make([]string, 0, 4)
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, "eth") {
+			ethIfs = append(ethIfs, name)
+			continue
+		}
+		if b, err := os.ReadFile("/sys/class/net/" + name + "/address"); err == nil {
+			if m, err := validateCustomMAC(string(b)); err == nil {
+				reserved[m] = true
+			}
+		}
+	}
+	sort.Strings(ethIfs)
+	userMACs := make(map[string]string)
+	for ifn, ov := range profiles {
+		if ov.MAC != "" {
+			userMACs[ifn] = ov.MAC
+		}
+	}
+	plan := computeSequentialPortMACs(baseMAC, ethIfs, reserved, userMACs)
+	changed := 0
+	for _, ifn := range ethIfs {
+		targetMAC, ok := plan[ifn]
+		if !ok || targetMAC == "" {
+			continue
+		}
+		curB, _ := os.ReadFile("/sys/class/net/" + ifn + "/address")
+		curMAC := strings.ToUpper(strings.TrimSpace(string(curB)))
+		if strings.EqualFold(curMAC, targetMAC) {
+			continue
+		}
+		flgB, _ := os.ReadFile("/sys/class/net/" + ifn + "/flags")
+		keepUp := parseHexFlagsAdminUp(string(flgB))
+		if err := applyLocalMACChange(ifn, targetMAC, keepUp); err == nil {
+			changed++
+		}
+	}
+	return changed, plan, nil
+}
+
+func (p *Portal) handleAdminRouterSeqMACs(w http.ResponseWriter, r *http.Request) {
+	if !p.requireAdminPost(w, r, true) {
+		return
+	}
+	var req struct {
+		Target string `json:"target"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات الطلب غير صالحة"})
+		return
+	}
+	target := strings.ToLower(strings.TrimSpace(req.Target))
+	if target == "we" {
+		if p.vaultURL == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "وحدة الخزنة WE Vault غير متصلة"})
+			return
+		}
+		data, code, err := p.vaultPost("/router/seq_macs", "application/json", []byte(`{"target":"we"}`))
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": fmt.Sprintf("فشل توزيع ماكات WE (HTTP %d): %v", code, err)})
+			return
+		}
+		p.logEvent("we", "router", "ok", "توزيع ماكات متسلسلة فريدة لبورتات WE (منع MAC Flapping)", "تم التطبيق حياً بدون فصل")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(data)
+		return
+	}
+	localIfaceCfgMu.Lock()
+	defer localIfaceCfgMu.Unlock()
+	profiles := p.fetchIfaceProfilesFromVault("vf")
+	changed, plan, err := p.applyLocalVFSequentialPortMACs(profiles)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		return
+	}
+	p.logEvent("vf", "router", "ok", "توزيع ماكات متسلسلة فريدة لبورتات فودافون (منع MAC Flapping)", fmt.Sprintf("تم تحديث %d بورت: %v", changed, plan))
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":      fmt.Sprintf("تم تثبيت الماكات المتسلسلة الفريدة على بورتات فودافون بنجاح (تحديث %d بورت — صفر تصادم)", changed),
+		"changed": changed,
+		"plan":    plan,
+	})
+}
+
 func (p *Portal) applySavedVFProfilesOnBoot() {
 	if p.dryRun {
 		return
@@ -717,7 +835,7 @@ func (p *Portal) applySavedVFProfilesOnBoot() {
 	var profiles map[string]IfaceOverride
 	for attempt := 0; attempt < 12; attempt++ {
 		if p.vaultURL == "" {
-			return
+			break
 		}
 		profiles = p.fetchIfaceProfilesFromVault("vf")
 		if len(profiles) > 0 {
@@ -728,24 +846,25 @@ func (p *Portal) applySavedVFProfilesOnBoot() {
 		}
 		time.Sleep(5 * time.Second)
 	}
+
+	// Step 1 (Always on boot): Assign unique sequential OUI MACs to eth0..eth3 to prevent MAC flapping
+	localIfaceCfgMu.Lock()
+	seqChanged, seqPlan, seqErr := p.applyLocalVFSequentialPortMACs(profiles)
+	localIfaceCfgMu.Unlock()
+	if seqErr == nil && seqChanged > 0 {
+		log.Printf("Boot Auto-Seq MACs (VF): updated %d ports (%v)", seqChanged, seqPlan)
+		p.logEvent("vf", "router", "ok", "تثبيت ماكات متسلسلة تلقائياً لبورتات فودافون عند الإقلاع", fmt.Sprintf("تم تحديث %d بورت لمنع MAC Flapping", seqChanged))
+	}
+
 	if len(profiles) == 0 {
 		return
 	}
 
-	peerIf := ""
-	if weIP := p.vaultHostIP(); weIP != "" {
-		peerIf = detectLocalPeerIface(weIP)
-	}
 	ethRowByIf := make(map[string]int)
-	wanIfs := make(map[string]bool)
 	if ethRaw, err := runCmdTimeout(8*time.Second, "sendcmd", "1", "DB", "p", "EthPortConfProduct"); err == nil {
 		for _, pr := range parseLocalXMLRows(ethRaw) {
-			ifn := pr.Fields["IFName"]
-			if ifn != "" {
+			if ifn := pr.Fields["IFName"]; ifn != "" {
 				ethRowByIf[ifn] = pr.No
-				if pr.Fields["UpStream"] == "1" || strings.Contains(strings.ToUpper(pr.Fields["AliasName"]), "WAN") {
-					wanIfs[ifn] = true
-				}
 			}
 		}
 	}
@@ -756,13 +875,13 @@ func (p *Portal) applySavedVFProfilesOnBoot() {
 			continue
 		}
 		itype := classifyInterfaceType(ifn)
-		isProt := itype == "bridge" || itype == "wan" || wanIfs[ifn] || (peerIf != "" && strings.EqualFold(peerIf, ifn))
+		isProt := itype == "bridge" || itype == "wan"
 		flgB, _ := os.ReadFile("/sys/class/net/" + ifn + "/flags")
 		wantUp := parseHexFlagsAdminUp(string(flgB))
 		if ov.Enable != nil && !isProt {
 			wantUp = *ov.Enable
 		}
-		if ov.MAC != "" && itype != "bridge" && itype != "wan" {
+		if ov.MAC != "" && !isProt {
 			curMACB, _ := os.ReadFile("/sys/class/net/" + ifn + "/address")
 			curMAC := strings.ToUpper(strings.TrimSpace(string(curMACB)))
 			if m, err := validateCustomMAC(ov.MAC); err == nil && !strings.EqualFold(curMAC, m) {
@@ -796,7 +915,7 @@ func (p *Portal) applySavedVFProfilesOnBoot() {
 					applied++
 				}
 			}
-			if ov.Enable != nil && !isProt {
+			if ov.Enable != nil {
 				_, _ = applyLocalVFEthPortHardware(row, ifn, *ov.Enable, false)
 				applied++
 			}

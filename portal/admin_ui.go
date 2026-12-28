@@ -27,6 +27,9 @@ body{font-family:'Segoe UI',system-ui,sans-serif;background:#030914;background-i
 .panel{display:none;background:rgba(16,32,58,.84);border:1px solid rgba(0,210,255,.22);border-radius:14px;padding:16px;margin-bottom:14px}
 .panel.act{display:block}
 .ltr{direction:ltr;unicode-bidi:isolate;display:inline-block}
+div.ltr{display:block}
+.if-router-banner{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;border-radius:12px;padding:11px 14px;margin-bottom:12px;border:2px solid rgba(0,210,255,.45);background:linear-gradient(90deg,rgba(14,116,144,.25),rgba(15,23,42,.92))}
+.if-router-banner.we{border-color:rgba(192,132,252,.52);background:linear-gradient(90deg,rgba(109,40,217,.28),rgba(15,23,42,.92))}
 .bidi{direction:ltr;unicode-bidi:isolate;font-family:Consolas,monospace}
 td.ltr{display:table-cell !important;direction:ltr;unicode-bidi:plaintext;text-align:center;white-space:nowrap}
 .tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -340,7 +343,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   <!-- RSUB 1: PORTS -->
   <div id="rsub_ports" class="rsub act">
     <div class="ok-box">
-      <strong>دليل ألوان البورتات وحماية Anti-Lockout 🛡️:</strong> اللون <b style="color:#4ade80">الأخضر</b> = البورت شغّال ومتصل فعلياً بكابل، <b style="color:#f87171">الأحمر</b> = مفعّل إدارياً لكن لا يوجد كابل متصل، <b style="color:#cbd5e1;background:#020617;padding:1px 6px;border-radius:4px;border:1px solid #475569">الأسود</b> = معطّل هاردويرياً من السويتش (<span class="bidi">PHY Off</span>). بورت البريدج (<span class="bidi">WE LAN1 ➔ VF WAN</span>) وبورت الربط بين الراوترين محميان تلقائياً ضد الإغلاق لمنع فصل الإنترنت أو حدوث <span class="bidi">Network Loop</span>.
+<strong>دليل ألوان البورتات والتحكم الكامل:</strong> اللون <b style="color:#4ade80">الأخضر</b> = شغّال ومتصل بكابل، <b style="color:#f87171">الأحمر</b> = مفعّل لكن لا يوجد كابل، <b style="color:#cbd5e1;background:#020617;padding:1px 6px;border-radius:4px;border:1px solid #475569">الأسود</b> = معطّل هاردويرياً من السويتش (<span class="bidi">PHY Off</span>). يقوم النظام عند كل تشغيل بـ <b>توزيع ماكات متسلسلة فريدة تلقائياً</b> على بورتات السويتش لمنع <span class="bidi">MAC Flapping</span>، والتحكم مفتوح بالكامل على جميع البورتات (مع تأكيد مزدوج لبورت البريدج وكابل الربط).
     </div>
     <div id="r_ports_rear" class="port-rear-strip" style="display:none"></div>
     <div id="r_ports_grid" class="ports-grid"></div>
@@ -357,6 +360,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 
   <!-- RSUB 1.5: INTERFACES (MIKROTIK-STYLE LIVE CONTROL) -->
   <div id="rsub_interfaces" class="rsub">
+    <div id="r_ifaces_banner" class="if-router-banner"></div>
     <div class="ok-box">
       <strong>مركز واجهات الشبكة (<span class="bidi">Interfaces</span> — تحكم كامل بأسلوب <span class="bidi">MikroTik</span>):</strong> يعرض جميع واجهات الإيثرنت والواي فاي والـ <span class="bidi">Bridge</span> وخط الإنترنت (<span class="bidi">WAN / PPP / PON</span>) بالسرعة الحية للتحميل والرفع، مع إمكانية تشغيل أو تعطيل الواجهات وتخصيص الاسم وعنوان <span class="bidi">MAC</span> وسرعة الربط والـ <span class="bidi">MTU</span> مع <b>التطبيق التلقائي عند كل تشغيل للراوتر</b>.
     </div>

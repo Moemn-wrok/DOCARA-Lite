@@ -272,8 +272,8 @@ func (rc *RouterController) buildVaultInterfaces(target, netdevRaw, ifmetaRaw st
 				info.DisplayName = pt.Alias
 				info.AdminUp = pt.AdminEnabled
 				info.Running = pt.LinkUp
-				info.Protected = pt.Protected
-				info.CanToggle = !pt.Protected
+				info.Protected = false
+				info.CanToggle = true
 				if info.Running && pt.SpeedLabel != "" && pt.SpeedLabel != "-" {
 					info.LinkSpeed = pt.SpeedLabel
 					if pt.DuplexLabel != "" && pt.DuplexLabel != "-" {
@@ -408,9 +408,8 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 			curDBDuplex = pt.CfgDuplex
 			curMAC = pt.MAC
 			curMTU = pt.MTU
-			if pt.Protected {
-				isProt = true
-			}
+			// Physical eth ports unlocked on WE (v7.4) — bridge/peer roles kept for UI double-confirm
+			_ = pt.Protected
 			break
 		}
 	}
@@ -543,7 +542,7 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 			ov.Enable = req.Enable
 		}
 	} else if itype == "wifi" {
-		if alias != "" {
+		if alias != "" && alias != curAlias && !strings.EqualFold(alias, ifn) {
 			ov.Alias = alias
 			notes = append(notes, "الاسم="+alias)
 		}
@@ -580,9 +579,9 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 		notes = append(notes, "إلغاء تخصيص MAC (يعود للأصلي بعد إعادة التشغيل)")
 	} else if normMAC != "" && !strings.EqualFold(normMAC, curMAC) {
 		if wantUp {
-			cmds = append(cmds, fmt.Sprintf("ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s); ifconfig %s up", ifn, ifn, normMAC, ifn, normMAC, ifn))
+			cmds = append(cmds, fmt.Sprintf("ip link set dev %s address %s || (ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s); ifconfig %s up)", ifn, normMAC, ifn, ifn, normMAC, ifn, normMAC, ifn))
 		} else {
-			cmds = append(cmds, fmt.Sprintf("ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s)", ifn, ifn, normMAC, ifn, normMAC))
+			cmds = append(cmds, fmt.Sprintf("ip link set dev %s address %s || (ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s))", ifn, normMAC, ifn, ifn, normMAC, ifn, normMAC))
 		}
 		if itype == "ethernet" && ethRow >= 0 && ethRow <= 7 {
 			cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set EthPortConfProduct %d MACAddress %s", ethRow, strings.ToLower(normMAC)))
@@ -620,14 +619,123 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func (rc *RouterController) applyWESequentialPortMACs(profiles map[string]IfaceOverride) (int, map[string]string, error) {
+	script := `echo "@@SETMAC@@"; setmac show 2>/dev/null; echo "@@NETMACS@@"; for d in /sys/class/net/*; do n=${d##*/}; echo "$n|$(cat $d/address 2>/dev/null)|$(cat $d/flags 2>/dev/null)"; done`
+	raw, err := rc.weExecTimeout(script, 10*time.Second)
+	if err != nil {
+		return 0, nil, err
+	}
+	parts := strings.Split(raw, "@@NETMACS@@")
+	setmacPart := ""
+	netPart := raw
+	if len(parts) >= 2 {
+		setmacPart = parts[0]
+		netPart = parts[1]
+	}
+
+	curMACs := make(map[string]string)
+	curUp := make(map[string]bool)
+	reserved := make(map[string]bool)
+	ethIfs := make([]string, 0, 4)
+
+	for _, ln := range strings.Split(netPart, "\n") {
+		f := strings.Split(strings.TrimSpace(ln), "|")
+		if len(f) < 3 || f[0] == "" {
+			continue
+		}
+		name := strings.TrimSpace(f[0])
+		mac, mErr := validateVaultMAC(f[1])
+		fls := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(f[2])), "0x")
+		fv, _ := strconv.ParseUint(fls, 16, 64)
+		if mErr == nil {
+			curMACs[name] = mac
+		}
+		curUp[name] = (fv & 0x1) != 0
+		if strings.HasPrefix(name, "eth") {
+			ethIfs = append(ethIfs, name)
+		} else if mErr == nil {
+			reserved[mac] = true
+		}
+	}
+	sort.Strings(ethIfs)
+
+	baseMAC := parseVaultSetmacMAC1(setmacPart)
+	if baseMAC == "" {
+		baseMAC = curMACs["wlan0"]
+	}
+	if baseMAC == "" {
+		baseMAC = curMACs["eth0"]
+	}
+	if baseMAC == "" {
+		return 0, nil, fmt.Errorf("تعذر قراءة الماك الأصلي لراوتر WE")
+	}
+
+	userMACs := make(map[string]string)
+	for ifn, ov := range profiles {
+		if ov.MAC != "" {
+			userMACs[ifn] = ov.MAC
+		}
+	}
+	plan := computeVaultSequentialPortMACs(baseMAC, ethIfs, reserved, userMACs)
+
+	var cmds []string
+	changed := 0
+	for _, ifn := range ethIfs {
+		targetMAC, ok := plan[ifn]
+		if !ok || targetMAC == "" || strings.EqualFold(curMACs[ifn], targetMAC) {
+			continue
+		}
+		if curUp[ifn] {
+			cmds = append(cmds, fmt.Sprintf("ip link set dev %s address %s || (ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s); ifconfig %s up)", ifn, targetMAC, ifn, ifn, targetMAC, ifn, targetMAC, ifn))
+		} else {
+			cmds = append(cmds, fmt.Sprintf("ip link set dev %s address %s || (ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s))", ifn, targetMAC, ifn, ifn, targetMAC, ifn, targetMAC))
+		}
+		changed++
+	}
+	if len(cmds) > 0 {
+		if _, err := rc.weExecTimeout(strings.Join(cmds, "; "), 12*time.Second); err != nil {
+			return 0, plan, err
+		}
+	}
+	return changed, plan, nil
+}
+
+func (rc *RouterController) handleSeqMACs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	vaultIfaceMu.Lock()
+	defer vaultIfaceMu.Unlock()
+	profiles := rc.getIfaceProfiles("we")
+	changed, plan, err := rc.applyWESequentialPortMACs(profiles)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"ok":      fmt.Sprintf("تم تثبيت الماكات المتسلسلة الفريدة على بورتات WE بنجاح (تحديث %d بورت — صفر تصادم)", changed),
+		"changed": changed,
+		"plan":    plan,
+	})
+}
+
 func (rc *RouterController) applySavedWEProfilesOnBoot() {
 	time.Sleep(4 * time.Second)
 	profiles := rc.getIfaceProfiles("we")
+
+	// Step 1 (Always on boot): Assign unique sequential factory-block MACs to eth0..eth3 to prevent MAC flapping
+	vaultIfaceMu.Lock()
+	seqChanged, seqPlan, seqErr := rc.applyWESequentialPortMACs(profiles)
+	vaultIfaceMu.Unlock()
+	if seqErr == nil && seqChanged > 0 {
+		log.Printf("Boot Auto-Seq MACs (WE): updated %d ports (%v)", seqChanged, seqPlan)
+	}
+
 	if len(profiles) == 0 {
 		return
 	}
 	cur := rc.collectStatus("we")
-	protMap := make(map[string]bool)
 	rowMap := make(map[string]int)
 	upMap := make(map[string]bool)
 	macMap := make(map[string]string)
@@ -637,9 +745,6 @@ func (rc *RouterController) applySavedWEProfilesOnBoot() {
 		upMap[pt.IFName] = pt.AdminEnabled
 		macMap[pt.IFName] = pt.MAC
 		mtuMap[pt.IFName] = pt.MTU
-		if pt.Protected {
-			protMap[pt.IFName] = true
-		}
 	}
 	for _, inf := range cur.Interfaces {
 		if _, ok := upMap[inf.Name]; !ok {
@@ -658,18 +763,18 @@ func (rc *RouterController) applySavedWEProfilesOnBoot() {
 			continue
 		}
 		itype := vaultClassifyIface(ifn)
-		isProt := itype == "bridge" || itype == "wan" || protMap[ifn]
+		isProt := itype == "bridge" || itype == "wan"
 		wantUp := upMap[ifn]
 		if ov.Enable != nil && !isProt {
 			wantUp = *ov.Enable
 		}
 		var cmds []string
-		if ov.MAC != "" && itype != "bridge" && itype != "wan" {
+		if ov.MAC != "" && !isProt {
 			if m, err := validateVaultMAC(ov.MAC); err == nil && !strings.EqualFold(macMap[ifn], m) {
 				if wantUp {
-					cmds = append(cmds, fmt.Sprintf("ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s); ifconfig %s up", ifn, ifn, m, ifn, m, ifn))
+					cmds = append(cmds, fmt.Sprintf("ip link set dev %s address %s || (ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s); ifconfig %s up)", ifn, m, ifn, ifn, m, ifn, m, ifn))
 				} else {
-					cmds = append(cmds, fmt.Sprintf("ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s)", ifn, ifn, m, ifn, m))
+					cmds = append(cmds, fmt.Sprintf("ip link set dev %s address %s || (ifconfig %s down; (ip link set dev %s address %s || ifconfig %s hw ether %s))", ifn, m, ifn, ifn, m, ifn, m))
 				}
 			}
 		}
@@ -690,7 +795,7 @@ func (rc *RouterController) applySavedWEProfilesOnBoot() {
 					cmds = append(cmds, fmt.Sprintf("sendcmd 1 switch_mgr setPortLinkPa %d %d %d", portIdx, sc, dc))
 				}
 			}
-			if ov.Enable != nil && !isProt {
+			if ov.Enable != nil {
 				enVal, ifSt := "0", "down"
 				if *ov.Enable {
 					enVal, ifSt = "1", "up"

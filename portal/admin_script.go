@@ -1366,13 +1366,14 @@ async function loadRouterStatus(target, silent){
       if(ports.length){
         rearEl.style.display = 'flex';
         rearEl.innerHTML =
-          '<div style="font-size:12px;color:#cbd5e1;font-weight:700">🔌 لوحة البورتات الخلفية الحية (' + (target === 'we' ? 'WE F670L' : 'Vodafone H1601P') + '):</div>' +
+          '<div style="font-size:12px;color:#cbd5e1;font-weight:700">🔌 لوحة البورتات الخلفية الحية (' + (target === 'we' ? 'WE F670L — 10.0.0.2' : 'Vodafone H1601P — 10.0.0.1') + '):</div>' +
           '<div class="port-rear-slots">' + ports.map(function(pt){
             var cls = !pt.admin_enabled ? 'disabled' : (pt.link_up ? 'up' : 'down');
             var sub = !pt.admin_enabled ? 'معطّل' : (pt.link_up ? ((pt.speed_label && pt.speed_label !== '-') ? pt.speed_label.replace(' Mbps','M') : 'متصل') : 'مفصول');
             return '<div class="rear-rj ' + cls + '" onclick="openIfaceModal(\'' + escJs(pt.ifname) + '\')" title="اضغط لفتح إعدادات ' + escHtml(pt.alias) + '">' +
               '<div>' + escHtml(pt.alias) + '</div><div class="ltr" style="font-size:9.5px;opacity:.9">' + escHtml(sub) + '</div></div>';
-          }).join('') + '</div>';
+          }).join('') + '</div>' +
+          '<button type="button" class="b-purple" onclick="applySeqMACs()" title="تثبيت الماك الأصلي على أول بورت وتوزيع ماكات متسلسلة على باقي البورتات لمنع MAC Flapping">✨ توزيع ماكات متسلسلة</button>';
       } else {
         rearEl.style.display = 'none';
       }
@@ -1387,19 +1388,18 @@ async function loadRouterStatus(target, silent){
       var spdTxt = (pt.rx_bps || pt.tx_bps) ? ('↓ ' + fmtBps(pt.rx_bps) + ' | ↑ ' + fmtBps(pt.tx_bps)) : '↓ 0 bps | ↑ 0 bps';
       var shield = '';
       var roleDesc = 'بورت LAN لتوصيل أجهزة الكمبيوتر أو السويتش أو الأكسس بوينت بالكابل.';
+      var isCritPort = !!(pt.is_bridge_link || pt.is_peer_link);
       if(pt.is_bridge_link){
-        shield = '<div style="margin-bottom:6px"><span class="pill-err">🛡️ بورت البريدج / WAN (محمي)</span></div>';
-        roleDesc = 'خط البريدج المعزول للإنترنت (WE LAN1 ➔ VF WAN) — محمي ضد الإغلاق لمنع فصل الإنترنت أو حدوث Loop.';
+        shield = '<div style="margin-bottom:6px"><span class="pill-err">🔗 بورت البريدج / WAN</span></div>';
+        roleDesc = 'خط البريدج المعزول للإنترنت (WE LAN1 ➔ VF WAN) — التحكم مفتوح بالكامل مع تأكيد مزدوج قبل الإيقاف.';
       } else if(pt.is_peer_link){
-        shield = '<div style="margin-bottom:6px"><span class="pill-warn">🛡️ كابل الربط بين الراوترين (محمي)</span></div>';
-        roleDesc = 'كابل الربط الداخلي بين فودافون وWE — محمي تلقائياً ضد الإغلاق.';
+        shield = '<div style="margin-bottom:6px"><span class="pill-warn">🔗 كابل الربط بين الراوترين</span></div>';
+        roleDesc = 'كابل الربط الداخلي بين فودافون وWE — التحكم مفتوح بالكامل مع تأكيد مزدوج قبل الإيقاف.';
       }
       var customTag = pt.custom_saved ? ' <span class="pill-pri" style="font-size:9.5px;padding:1px 6px">⭐ تلقائي</span>' : '';
-      var toggleBtn = pt.protected
-        ? '<button class="b-gray" disabled>محمي ضد الإيقاف</button>'
-        : (pt.admin_enabled
-            ? '<button class="b-red" onclick="togglePort(' + pt.row + ',\'' + escJs(pt.ifname) + '\',false)">إيقاف البورت</button>'
-            : '<button class="b-green" onclick="togglePort(' + pt.row + ',\'' + escJs(pt.ifname) + '\',true)">تشغيل البورت</button>');
+      var toggleBtn = pt.admin_enabled
+        ? '<button class="b-red" onclick="togglePort(' + pt.row + ',\'' + escJs(pt.ifname) + '\',false,' + (isCritPort ? 'true' : 'false') + ')">إيقاف البورت</button>'
+        : '<button class="b-green" onclick="togglePort(' + pt.row + ',\'' + escJs(pt.ifname) + '\',true,' + (isCritPort ? 'true' : 'false') + ')">تشغيل البورت</button>';
       var cfgBtn = '<button class="b-blue" onclick="openIfaceModal(\'' + escJs(pt.ifname) + '\')">⚙️ إعدادات</button>';
       return '<div class="port-box ' + cls + '">' +
         '<div class="rj">RJ45</div>' +
@@ -2300,11 +2300,21 @@ async function applyPortalCfgKey(key, iid){
 }
 
 // --- Router Actions ---
-async function togglePort(row, ifname, enable){
+async function togglePort(row, ifname, enable, isCritical){
   if(!confirm('تأكيد ' + (enable ? 'تشغيل' : 'إيقاف') + ' البورت ' + ifname + ' على راوتر ' + curRouter.toUpperCase() + '؟')) return;
+  if(!enable && isCritical){
+    if(!confirm('⚠️ تنبيه مزدوج: البورت ' + ifname + ' هو بورت كابل الربط أو البريدج بين الراوترين، وإيقافه سيفصل الاتصال عبر هذا الكابل. هل أنت متأكد 100%؟')) return;
+  }
   toast('جارٍ تطبيق الأمر...', false);
   var ok = await apiPost('/admin/api/router/apply', {target:curRouter, action:'port_toggle', port_row:row, ifname:ifname, enable:enable, save:true});
   if(ok) loadRouterStatus(curRouter);
+}
+async function applySeqMACs(){
+  var rName = curRouter === 'we' ? 'WE (F670L)' : 'فودافون (H1601P)';
+  if(!confirm('تثبيت الماك الأصلي على أول بورت وتوزيع ماكات متسلسلة فريدة على باقي بورتات راوتر ' + rName + ' الآن (حياً بدون فصل وبدون تصادم)؟')) return;
+  toast('جارٍ توزيع الماكات المتسلسلة الفريدة...', false);
+  var ok = await apiPost('/admin/api/router/seq_macs', {target:curRouter}, {skipOverview: true});
+  if(ok) await loadRouterStatus(curRouter, true);
 }
 var curIfaceFilter = 'all';
 var ifaceAutoTimer = null;
@@ -2330,6 +2340,21 @@ function toggleIfaceAutoRefresh(on){
 }
 
 function renderInterfacesTable(){
+  var bn = document.getElementById('r_ifaces_banner');
+  if(bn){
+    var isWE = (curRouter === 'we');
+    bn.className = 'if-router-banner' + (isWE ? ' we' : '');
+    bn.innerHTML =
+      '<div>' +
+        '<div style="font-size:14px;font-weight:800;color:#fff">' + (isWE ? '🟣 واجهات راوتر WE — ZTE F670L (10.0.0.2)' : '🔵 واجهات راوتر فودافون — Vodafone H1601P V9 (10.0.0.1)') + '</div>' +
+        '<div style="font-size:11.5px;color:#cbd5e1;margin-top:2px">أنت تعرض وتتحكم الآن في واجهات هذا الراوتر فقط بشكل مستقل تماماً (' + (window.lastRouterIfaces || []).length + ' واجهة مرصودة).</div>' +
+      '</div>' +
+      '<div class="row-btns">' +
+        '<button type="button" class="' + (!isWE ? 'b-blue' : 'b-gray') + '" onclick="selectRouter(\'vf\')">🔵 واجهات فودافون</button>' +
+        '<button type="button" class="' + (isWE ? 'b-purple' : 'b-gray') + '" onclick="selectRouter(\'we\')">🟣 واجهات WE</button>' +
+        '<button type="button" class="b-amber" onclick="applySeqMACs()">✨ توزيع ماكات متسلسلة</button>' +
+      '</div>';
+  }
   var tb = document.getElementById('r_ifaces_tb');
   if(!tb) return;
   var list = (window.lastRouterIfaces || []).filter(function(x){
@@ -2352,10 +2377,11 @@ function renderInterfacesTable(){
     var star = x.custom_saved ? ' <span class="pill-pri" style="font-size:9.5px;padding:1px 5px" title="يُطبّق تلقائياً عند الإقلاع">⭐</span>' : '';
     var prot = x.protected ? ' <span title="واجهة محمية (Anti-Lockout)">🛡️</span>' : '';
     var togBtn = '';
+    var isCrit = !!(x.port_cfg && (x.port_cfg.is_wan || x.port_cfg.is_peer || x.port_cfg.is_bridge));
     if(x.can_toggle){
       togBtn = x.admin_up
-        ? '<button class="b-red" onclick="quickToggleIface(\'' + escJs(x.name) + '\',' + (x.row >= 0 ? x.row : -1) + ',false,\'' + escJs(x.type) + '\')">تعطيل</button>'
-        : '<button class="b-green" onclick="quickToggleIface(\'' + escJs(x.name) + '\',' + (x.row >= 0 ? x.row : -1) + ',true,\'' + escJs(x.type) + '\')">تشغيل</button>';
+        ? '<button class="b-red" onclick="quickToggleIface(\'' + escJs(x.name) + '\',' + (x.row >= 0 ? x.row : -1) + ',false,\'' + escJs(x.type) + '\',' + (isCrit ? 'true' : 'false') + ')">تعطيل</button>'
+        : '<button class="b-green" onclick="quickToggleIface(\'' + escJs(x.name) + '\',' + (x.row >= 0 ? x.row : -1) + ',true,\'' + escJs(x.type) + '\',' + (isCrit ? 'true' : 'false') + ')">تشغيل</button>';
     } else if(x.protected){
       togBtn = '<button class="b-gray" disabled>محمي</button>';
     }
@@ -2374,9 +2400,9 @@ function renderInterfacesTable(){
   }).join('') || '<tr><td colspan="7" style="color:#64748b;padding:14px">لا توجد واجهات مطابقة للفلتر الحالي</td></tr>';
 }
 
-async function quickToggleIface(ifname, row, enable, itype){
+async function quickToggleIface(ifname, row, enable, itype, isCritical){
   if(itype === 'ethernet' && row >= 0){
-    return togglePort(row, ifname, enable);
+    return togglePort(row, ifname, enable, !!isCritical);
   }
   if(!confirm('تأكيد ' + (enable ? 'تشغيل' : 'تعطيل') + ' الواجهة ' + ifname + ' على راوتر ' + curRouter.toUpperCase() + '؟')) return;
   toast('جارٍ تطبيق الأمر...', false);
@@ -2394,8 +2420,9 @@ function openIfaceModal(ifname){
   var mac = inf ? (inf.mac || '') : (pt ? (pt.mac || '') : '');
   var mtu = inf ? (inf.mtu || 1500) : (pt ? (pt.mtu || 1500) : 1500);
   var en = inf ? !!inf.admin_up : (pt ? !!pt.admin_enabled : true);
-  var prot = inf ? !!inf.protected : (pt ? !!pt.protected : false);
+  var prot = (itype === 'bridge' || itype === 'wan');
   var pcfg = (inf && inf.port_cfg) ? inf.port_cfg : (pt || {});
+  var isCritEth = (itype === 'ethernet') && !!(pcfg.is_wan || pcfg.is_peer || pcfg.is_bridge || (pt && (pt.is_bridge_link || pt.is_peer_link)));
 
   document.getElementById('ifm_title').textContent = '⚙️ إعدادات ' + alias + ' (' + ifname + ') — ' + (curRouter === 'we' ? 'WE F670L' : 'Vodafone H1601P');
   document.getElementById('ifm_ifname').value = ifname;
@@ -2411,7 +2438,10 @@ function openIfaceModal(ifname){
   var warnEl = document.getElementById('ifm_prot_warn');
   if(prot){
     warnEl.style.display = 'block';
-    warnEl.innerHTML = '🛡️ <b>حماية Anti-Lockout مفعّلة:</b> هذه الواجهة حرجة للإنترنت أو الربط بين الراوترين، لذلك تم قفل خيار تعطيلها وعزلها' + ((itype === 'bridge' || itype === 'wan') ? ' وقفل تغيير MAC المباشر عليها.' : '.');
+    warnEl.innerHTML = '🛡️ <b>واجهة نظام أساسية (Bridge / WAN):</b> تم قفل تعطيلها وتغيير MAC المباشر عليها لحماية الوصول للوحة التحكم.';
+  } else if(isCritEth){
+    warnEl.style.display = 'block';
+    warnEl.innerHTML = '⚠️ <b>تنبيه بورت ربط/بريدج:</b> التحكم مفتوح بالكامل على هذا البورت — تأكد قبل تعطيله أو تفعيل العزل حتى لا ينفصل كابل الربط بين الراوترين.';
   } else {
     warnEl.style.display = 'none';
   }

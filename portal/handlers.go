@@ -2786,26 +2786,7 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات البورت غير صالحة"})
 				return
 			}
-			if !meta.Enable {
-				if weIP := p.vaultHostIP(); weIP != "" {
-					if peerIf := detectLocalPeerIface(weIP); peerIf != "" && strings.EqualFold(peerIf, meta.IFName) {
-						writeJSON(w, http.StatusForbidden, map[string]string{
-							"error": fmt.Sprintf("حماية Anti-Lockout: ممنوع قفل بورت %s لأنه كابل الربط بين راوتر فودافون وراوتر WE!", meta.IFName),
-						})
-						return
-					}
-				}
-				if ethRaw, err := runCmd("sendcmd", "1", "DB", "p", "EthPortConfProduct"); err == nil {
-					for _, pr := range parseLocalXMLRows(ethRaw) {
-						if pr.No == meta.PortRow && (pr.Fields["UpStream"] == "1" || strings.Contains(strings.ToUpper(pr.Fields["AliasName"]), "WAN")) {
-							writeJSON(w, http.StatusForbidden, map[string]string{
-								"error": fmt.Sprintf("حماية Anti-Lockout: ممنوع إيقاف بورت %s لأنه خط الإنترنت الرئيسي القادم من بريدج راوتر WE!", meta.IFName),
-							})
-							return
-						}
-					}
-				}
-			}
+			// Physical port control unlocked (v7.4 — double confirmation handled in UI)
 
 			stWord := "إيقاف"
 			if meta.Enable {

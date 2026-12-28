@@ -1417,7 +1417,7 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 			"is_wan":         isWAN,
 			"is_peer_link":   isPeer,
 			"is_bridge_link": isWAN,
-			"protected":      isPeer || isWAN,
+			"protected":      false,
 		})
 	}
 	res["ports"] = ports

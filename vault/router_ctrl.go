@@ -1330,7 +1330,7 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 			IsWAN:        isWAN,
 			IsPeerLink:   isPeer,
 			IsBridgeLink: isBridge,
-			Protected:    isPeer || isBridge,
+			Protected:    false,
 			SpeedCode:    swSt.SpeedCode,
 			SpeedLabel:   swSt.SpeedLabel,
 			DuplexCode:   swSt.DuplexCode,
@@ -2270,22 +2270,7 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "بيانات البورت غير صالحة"})
 			return
 		}
-		if !req.Enable {
-			cur := rc.collectStatus(target)
-			for _, pt := range cur.Ports {
-				if pt.Row == req.PortRow && pt.Protected {
-					reason := "لأنه كابل الربط بين راوتر فودافون وراوتر WE!"
-					if pt.IsBridgeLink {
-						reason = "لأنه بورت البريدج المعزول (LAN1 ➔ Vodafone WAN) وإيقافه يفصل الإنترنت بالكامل!"
-					}
-					writeJSON(w, http.StatusForbidden, map[string]interface{}{
-						"ok":    false,
-						"error": fmt.Sprintf("حماية Anti-Lockout: ممنوع قفل بورت %s (%s) %s", pt.Alias, pt.IFName, reason),
-					})
-					return
-				}
-			}
-		}
+		// Physical port control unlocked (v7.4 — double confirmation handled in UI)
 		enVal := "0"
 		ifState := "down"
 		if req.Enable {

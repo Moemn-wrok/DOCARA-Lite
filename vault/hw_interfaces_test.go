@@ -22,3 +22,16 @@ func TestVaultHW_SwitchBlockAndTempAndMAC(t *testing.T) {
 		t.Fatalf("multicast MAC must be rejected")
 	}
 }
+
+func TestVaultHW_SequentialPortMACsWE(t *testing.T) {
+	m1 := parseVaultSetmacMAC1("      MAC1[ID:   256] is set to b4 72 d4 00 10 ce\n")
+	if m1 != "B4:72:D4:00:10:CE" {
+		t.Fatalf("parseVaultSetmacMAC1 failed: %q", m1)
+	}
+	weRes := map[string]bool{"B4:72:D4:00:10:CE": true, "B4:72:D4:00:10:CF": true, "B4:72:D4:00:10:D0": true}
+	plan := computeVaultSequentialPortMACs(m1, []string{"eth0", "eth1", "eth2", "eth3"}, weRes, nil)
+	if plan["eth0"] != "B4:72:D4:00:10:CE" || plan["eth1"] != "B4:72:D4:00:10:D1" ||
+		plan["eth2"] != "B4:72:D4:00:10:D2" || plan["eth3"] != "B4:72:D4:00:10:D3" {
+		t.Fatalf("WE sequential plan mismatch: %+v", plan)
+	}
+}

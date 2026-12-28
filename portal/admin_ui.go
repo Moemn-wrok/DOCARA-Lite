@@ -395,7 +395,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
       <div class="form-grid">
         <!-- Card 1: Vodafone Auth -->
         <div class="led-card" id="cred_card_vf">
-          <h4 style="margin:0 0 8px;color:#38bdf8">1. حساب فودافون (ويب + Telnet • DevAuthInfo)</h4>
+          <h4 style="margin:0 0 8px;color:#38bdf8">حساب فودافون (ويب + Telnet • DevAuthInfo)</h4>
           <label>صف الحساب في DevAuthInfo</label>
           <select id="cred_vf_row" style="direction:ltr">
             <option value="0">Row 0 — IGD.AU1 (Admin الرئيسي — ويب + Telnet)</option>
@@ -416,7 +416,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 
         <!-- Card 2: WE Web & Telnet -->
         <div class="led-card" id="cred_card_we">
-          <h4 style="margin:0 0 8px;color:#d8b4fe">2. حسابات راوتر WE (F670L)</h4>
+          <h4 style="margin:0 0 8px;color:#d8b4fe">حسابات راوتر WE (F670L)</h4>
           <div style="font-size:12px;color:#7dd3fc;font-weight:700;margin-bottom:4px">أ) صفحة الويب (DevAuthInfo)</div>
           <label>صف الحساب</label>
           <select id="cred_we_web_row" style="direction:ltr">
@@ -439,7 +439,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 
         <!-- Card 3: Portal Admin -->
         <div class="led-card" id="cred_card_portal">
-          <h4 style="margin:0 0 8px;color:#34d399">3. حساب أدمن البورتال (config.json)</h4>
+          <h4 style="margin:0 0 8px;color:#34d399">حساب أدمن البورتال (config.json)</h4>
           <label>اسم مستخدم أدمن البورتال</label><input id="cred_adm_user" style="direction:ltr">
           <label>كلمة مرور أدمن البورتال الجديدة</label>
           <div class="pw-row"><input id="cred_adm_pass" type="password" placeholder="كلمة مرور جديدة" style="direction:ltr"><button type="button" class="pw-btn" onclick="togglePw('cred_adm_pass',this)">👁️</button></div>

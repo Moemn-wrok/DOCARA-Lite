@@ -1205,6 +1205,7 @@ async function loadRouterStatus(target){
   var seq = ++routerStatusReqSeq;
   var errBox = document.getElementById('router_err');
   errBox.style.display = 'none';
+  document.getElementById('router_summary').innerHTML = '<div class="stat" style="grid-column:1/-1;color:#94a3b8">جارٍ سحب الحالة الحية من ' + (target === 'we' ? 'راوتر WE (F670L)' : 'راوتر فودافون (H1601P V9)') + '...</div>';
   document.getElementById('r_ports_grid').innerHTML = '<div style="color:#94a3b8;padding:12px">جارٍ سحب الحالة الحية من الراوتر...</div>';
   try{
     var r = await fetch('/admin/api/router/status?target=' + encodeURIComponent(target), {cache:'no-store'});
@@ -1214,6 +1215,7 @@ async function loadRouterStatus(target){
     if(!d.ok){
       errBox.textContent = d.error || 'تعذر قراءة بيانات الراوتر';
       errBox.style.display = 'block';
+      document.getElementById('router_summary').innerHTML = '';
       document.getElementById('r_ports_grid').innerHTML = '';
       return;
     }
@@ -1454,6 +1456,7 @@ async function loadRouterStatus(target){
     if(seq !== routerStatusReqSeq || target !== curRouter) return;
     errBox.textContent = 'خطأ في الاتصال بوحدة التحكم: ' + e;
     errBox.style.display = 'block';
+    document.getElementById('router_summary').innerHTML = '';
   }
 }
 

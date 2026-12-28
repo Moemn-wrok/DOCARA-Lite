@@ -504,12 +504,18 @@ func (p *Portal) handleAdminRouterIfaceCfg(w http.ResponseWriter, r *http.Reques
 	ethRow := req.Row
 	curDBSpeed, curDBDuplex := -1, -1
 	curDBEn := true
+	curDBIsolate, curDBFlow, curDBEEE := false, false, false
+	curDBAlias := ""
 	if itype == "ethernet" {
 		if ethRaw, err := runCmdTimeout(6*time.Second, "sendcmd", "1", "DB", "p", "EthPortConfProduct"); err == nil {
 			for _, pr := range parseLocalXMLRows(ethRaw) {
 				if strings.EqualFold(pr.Fields["IFName"], ifn) {
 					ethRow = pr.No
 					curDBEn = pr.Fields["Enable"] == "1"
+					curDBIsolate = pr.Fields["PortIsolateEn"] == "1"
+					curDBFlow = pr.Fields["FlowCtlEn"] == "1"
+					curDBEEE = pr.Fields["EEEEnable"] == "1"
+					curDBAlias = strings.TrimSpace(pr.Fields["AliasName"])
 					curDBSpeed, _ = strconv.Atoi(strings.TrimSpace(pr.Fields["MaxBitRate"]))
 					curDBDuplex, _ = strconv.Atoi(strings.TrimSpace(pr.Fields["DuplexMode"]))
 					if pr.Fields["UpStream"] == "1" || strings.Contains(strings.ToUpper(pr.Fields["AliasName"]), "WAN") {
@@ -554,16 +560,20 @@ func (p *Portal) handleAdminRouterIfaceCfg(w http.ResponseWriter, r *http.Reques
 	dbTouched := false
 	if itype == "ethernet" && ethRow >= 0 && ethRow <= 7 {
 		portIdx := parseEthPortIndex(ifn, ethRow)
-		if req.Alias != "" {
-			// Only write clean ASCII aliases to ZTE DB; store any Arabic/Unicode alias safely in Vault profile
-			if isSafeASCIIAlias(req.Alias) && !isProtected {
+		curDispAlias := ov.Alias
+		if curDispAlias == "" {
+			curDispAlias = curDBAlias
+		}
+		if req.Alias != "" && req.Alias != curDispAlias {
+			// Only write clean ASCII aliases to ZTE DB when actually changed; store any Arabic/Unicode alias safely in Vault profile
+			if isSafeASCIIAlias(req.Alias) && !isProtected && req.Alias != curDBAlias {
 				_, _ = runCmdTimeout(6*time.Second, "sendcmd", "1", "DB", "set", "EthPortConfProduct", strconv.Itoa(ethRow), "AliasName", req.Alias)
 				dbTouched = true
 			}
 			ov.Alias = req.Alias
 			notes = append(notes, "الاسم="+req.Alias)
 		}
-		if req.Isolate != nil {
+		if req.Isolate != nil && !isProtected && *req.Isolate != curDBIsolate {
 			v := "0"
 			if *req.Isolate {
 				v = "1"
@@ -573,7 +583,7 @@ func (p *Portal) handleAdminRouterIfaceCfg(w http.ResponseWriter, r *http.Reques
 			dbTouched = true
 			notes = append(notes, "عزل="+v)
 		}
-		if req.FlowCtrl != nil {
+		if req.FlowCtrl != nil && *req.FlowCtrl != curDBFlow {
 			v := "0"
 			if *req.FlowCtrl {
 				v = "1"
@@ -581,8 +591,9 @@ func (p *Portal) handleAdminRouterIfaceCfg(w http.ResponseWriter, r *http.Reques
 			_, _ = runCmdTimeout(6*time.Second, "sendcmd", "1", "DB", "set", "EthPortConfProduct", strconv.Itoa(ethRow), "FlowCtlEn", v)
 			ov.FlowCtrl = req.FlowCtrl
 			dbTouched = true
+			notes = append(notes, "FlowCtrl="+v)
 		}
-		if req.EEE != nil {
+		if req.EEE != nil && *req.EEE != curDBEEE {
 			v := "0"
 			if *req.EEE {
 				v = "1"
@@ -590,6 +601,7 @@ func (p *Portal) handleAdminRouterIfaceCfg(w http.ResponseWriter, r *http.Reques
 			_, _ = runCmdTimeout(6*time.Second, "sendcmd", "1", "DB", "set", "EthPortConfProduct", strconv.Itoa(ethRow), "EEEEnable", v)
 			ov.EEE = req.EEE
 			dbTouched = true
+			notes = append(notes, "EEE="+v)
 		}
 		if req.SpeedCode != nil || req.DuplexCode != nil {
 			sc, dc := 0, 0

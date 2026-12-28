@@ -131,8 +131,8 @@ func TestAdminUI_RouterIsolationStructureAndGuards(t *testing.T) {
 	// Capability matrix, isolation hooks, and async sequence guards in JS
 	for _, want := range []string{
 		"var ROUTER_CAPS = {",
-		"allowedSubs: ['ports', 'wifi', 'leds_creds', 'wan', 'db', 'backup']",
-		"allowedSubs: ['ports', 'wifi', 'pon', 'leds_creds', 'db', 'backup']",
+		"allowedSubs: ['ports', 'interfaces', 'wifi', 'leds_creds', 'wan', 'db', 'backup']",
+		"allowedSubs: ['ports', 'interfaces', 'wifi', 'pon', 'leds_creds', 'db', 'backup']",
 		"function applyRouterIsolation(target){",
 		"function clearRouterPanels(){",
 		"if(seq !== ponReqSeq || target !== curRouter || !getRouterCaps(curRouter).hasPON) return;",
@@ -140,6 +140,10 @@ func TestAdminUI_RouterIsolationStructureAndGuards(t *testing.T) {
 		"if(seq !== dbViewReqSeq || target !== curRouter) return;",
 		"if(seq !== backupsReqSeq || target !== curRouter) return;",
 		"applyRouterIsolation(curRouter);",
+		"function renderInterfacesTable(){",
+		"function openIfaceModal(ifname){",
+		"function fmtDurationAr(sec){",
+		"if(silent && routerStatusInFlight) return;",
 	} {
 		if !strings.Contains(adminJSBlock, want) {
 			t.Fatalf("adminJSBlock missing %q", want)

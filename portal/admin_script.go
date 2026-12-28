@@ -29,6 +29,7 @@ var lastDHCPServerIP = '';
 var overviewReqSeq = 0;
 var overviewInFlight = false;
 var routerStatusReqSeq = 0;
+var routerStatusInFlight = false;
 var ponReqSeq = 0;
 var ledsCredsReqSeq = 0;
 var dbViewReqSeq = 0;
@@ -37,7 +38,7 @@ var otaPollInFlight = false;
 
 var ROUTER_CAPS = {
   vf: {
-    allowedSubs: ['ports', 'wifi', 'leds_creds', 'wan', 'db', 'backup'],
+    allowedSubs: ['ports', 'interfaces', 'wifi', 'leds_creds', 'wan', 'db', 'backup'],
     hasPON: false,
     hasWAN: true,
     hasPortalCfg: true,
@@ -54,7 +55,7 @@ var ROUTER_CAPS = {
     backupTh: 'نسخ فودافون (H1601P V9) على الفلاشة'
   },
   we: {
-    allowedSubs: ['ports', 'wifi', 'pon', 'leds_creds', 'db', 'backup'],
+    allowedSubs: ['ports', 'interfaces', 'wifi', 'pon', 'leds_creds', 'db', 'backup'],
     hasPON: true,
     hasWAN: false,
     hasPortalCfg: false,
@@ -155,6 +156,11 @@ function applyRouterIsolation(target){
 }
 
 function clearRouterPanels(){
+  window.lastRouterPorts = [];
+  window.lastRouterIfaces = [];
+  var _hw = document.getElementById('r_hw_panel'); if(_hw){ _hw.style.display='none'; _hw.innerHTML=''; }
+  var _rr = document.getElementById('r_ports_rear'); if(_rr){ _rr.style.display='none'; _rr.innerHTML=''; }
+  var _it = document.getElementById('r_ifaces_tb'); if(_it){ _it.innerHTML=''; }
   var clearHtml = ['router_summary','r_ports_grid','r_clients_tb','r_mt7916_live','r_dualband_wrap','r_ssids_wrap','r_radios_wrap','r_wan_wrap','db_select','db_rows_wrap','creds_summary_wrap','tb_backups','pon_status_bar'];
   clearHtml.forEach(function(id){
     var el = document.getElementById(id);
@@ -321,11 +327,51 @@ async function apiPost(url, payload, opts){
   }catch(e){ toast('فشل الاتصال بالراوتر', true); return null; }
 }
 
-function sigBadge(rssi, router, band){
+function sigBadge(rssi, router, band, snr){
   if(!rssi) return '<span class="pill-off">سلكي / غير مرصود</span>';
-  var cls = rssi >= -67 ? 'pill-on' : (rssi >= -78 ? 'pill-warn' : 'pill-err');
+  var tier = 4;
+  if(rssi <= -79) tier = 0;
+  else if(rssi <= -74) tier = 1;
+  else if(rssi <= -68) tier = 2;
+  else if(rssi <= -61) tier = 3;
+  if(snr !== undefined && snr !== null && snr !== '' && !isNaN(Number(snr))){
+    var sv = Number(snr);
+    if(sv < 10) tier = Math.min(tier, 0);
+    else if(sv < 15) tier = Math.min(tier, 1);
+    else if(sv < 20) tier = Math.min(tier, 2);
+    else if(sv < 25) tier = Math.min(tier, 3);
+  }
+  var map = [
+    {cls:'pill-err',  lbl:'حرج'},
+    {cls:'pill-weak', lbl:'ضعيف'},
+    {cls:'pill-warn', lbl:'متوسط'},
+    {cls:'pill-good', lbl:'جيد جداً'},
+    {cls:'pill-on',   lbl:'ممتاز'}
+  ];
+  var st = map[tier] || map[2];
   var rTxt = router === 'we' ? 'WE' : (router === 'vf' ? 'VF' : '');
-  return '<span class="' + cls + ' ltr">' + (rTxt ? rTxt + ' ' : '') + (band ? band + ' ' : '') + rssi + ' dBm</span>';
+  var pfx = (rTxt ? rTxt + ' ' : '') + (band ? band + ' ' : '');
+  return '<span class="' + st.cls + ' ltr" title="جودة الإشارة: ' + st.lbl + '">' + pfx + rssi + ' dBm • ' + st.lbl + '</span>';
+}
+
+function fmtDurationAr(sec){
+  sec = Math.max(0, Math.floor(Number(sec) || 0));
+  if(sec < 60) return sec + 'ث';
+  var d = Math.floor(sec / 86400);
+  var h = Math.floor((sec % 86400) / 3600);
+  var m = Math.floor((sec % 3600) / 60);
+  var s = sec % 60;
+  if(d > 0) return d + 'ي ' + h + 'س ' + m + 'د';
+  if(h > 0) return h + 'س ' + m + 'د';
+  return m + 'د ' + s + 'ث';
+}
+
+function fmtBytesShort(b){
+  b = Number(b) || 0;
+  if(b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
+  if(b >= 1048576) return (b / 1048576).toFixed(1) + ' MB';
+  if(b >= 1024) return (b / 1024).toFixed(0) + ' KB';
+  return b + ' B';
 }
 
 function renderCardSSIDs(elId, list, pillCls){
@@ -364,7 +410,21 @@ async function loadOverview(force){
     document.getElementById('st_sess').textContent = (d.sessions || []).length + ' Dev';
     document.getElementById('st_wan').textContent = '↓ ' + d.wan_rx + ' | ↑ ' + d.wan_tx;
     document.getElementById('st_usr_spd').textContent = '↓ ' + d.speed_dn + ' | ↑ ' + d.speed_up;
-    document.getElementById('st_sys').textContent = d.cpu_percent + '% | ' + d.free_ram_mb + 'MB | ' + (d.sys_uptime || '');
+    var hw = d.hw || {};
+    var ramHtml = hw.ram_total_mb
+      ? ('متاح <span class="bidi">' + hw.ram_avail_mb + '/' + hw.ram_total_mb + ' MB</span>')
+      : ('متاح <span class="bidi">' + d.free_ram_mb + ' MB</span>');
+    var tempHtml = hw.temp_valid ? (' • <span class="bidi">' + hw.temp_c + '°C</span>') : '';
+    document.getElementById('st_sys').innerHTML = '<span class="bidi">CPU ' + d.cpu_percent + '%</span> • ' + ramHtml + tempHtml;
+    var subEl = document.getElementById('st_sys_sub');
+    if(subEl){
+      var freqTxt = hw.cpu_freq_mhz ? (hw.cpu_freq_mhz + 'MHz') : (hw.cpu_est_mhz ? ('~' + hw.cpu_est_mhz + 'MHz') : '');
+      var parts = [];
+      if(hw.cpu_cores) parts.push('<span class="bidi">' + hw.cpu_cores + 'C' + (freqTxt ? ' ' + freqTxt : '') + '</span>');
+      if(hw.ram_total_mb) parts.push('مستخدم <span class="bidi">' + hw.ram_used_mb + 'MB (' + hw.ram_used_pct + '%)</span>');
+      if(d.sys_uptime) parts.push('<span class="bidi">' + escHtml(d.sys_uptime) + '</span>');
+      subEl.innerHTML = parts.join(' • ');
+    }
     var pingDisp = (d.telegram_ping_enabled === false) ? 'معطّل' : (d.ping_str || '...');
     document.getElementById('st_ping').textContent = pingDisp + ' • ' + (d.usb_status || '-');
     document.getElementById('st_time').textContent = (d.time_synced ? 'Cairo ✓' : 'Waiting NTP') + ' • Logs: ' + (d.events_count || 0);
@@ -515,7 +575,7 @@ async function loadOverview(force){
         return '<tr><td>'+rb+'</td><td style="font-weight:700;color:#38bdf8">'+escHtml(c.device_name||'-')+'</td>' +
           '<td class="ltr">'+escHtml(c.ip||'-')+'<div style="font-size:10px;color:#94a3b8">'+escHtml(c.mac)+'</div></td>' +
           '<td class="ltr">'+escHtml(c.band)+'</td>' +
-          '<td>'+sigBadge(c.rssi,'','')+' <small class="ltr" style="color:#94a3b8">SNR '+c.snr+'dB</small></td>' +
+          '<td>'+sigBadge(c.rssi,'','',c.snr)+' <small class="ltr" style="color:#94a3b8">SNR '+c.snr+'dB</small></td>' +
           '<td class="ltr">'+rate+' ('+escHtml(c.mode||'-')+')</td>' +
           '<td>'+(c.beamforming ? '<span class="pill-on">مفعّل</span>' : '<span class="pill-off">-</span>')+'</td></tr>';
       }).join('');
@@ -1202,12 +1262,16 @@ function fmtBps(v){
   return v + ' bps';
 }
 
-async function loadRouterStatus(target){
+async function loadRouterStatus(target, silent){
+  if(silent && routerStatusInFlight) return;
   var seq = ++routerStatusReqSeq;
+  routerStatusInFlight = true;
   var errBox = document.getElementById('router_err');
   errBox.style.display = 'none';
-  document.getElementById('router_summary').innerHTML = '<div class="stat" style="grid-column:1/-1;color:#94a3b8">جارٍ سحب الحالة الحية من ' + (target === 'we' ? 'راوتر WE (F670L)' : 'راوتر فودافون (H1601P V9)') + '...</div>';
-  document.getElementById('r_ports_grid').innerHTML = '<div style="color:#94a3b8;padding:12px">جارٍ سحب الحالة الحية من الراوتر...</div>';
+  if(!silent){
+    document.getElementById('router_summary').innerHTML = '<div class="stat" style="grid-column:1/-1;color:#94a3b8">جارٍ سحب الحالة الحية من ' + (target === 'we' ? 'راوتر WE (F670L)' : 'راوتر فودافون (H1601P V9)') + '...</div>';
+    document.getElementById('r_ports_grid').innerHTML = '<div style="color:#94a3b8;padding:12px">جارٍ سحب الحالة الحية من الراوتر...</div>';
+  }
   try{
     var r = await fetch('/admin/api/router/status?target=' + encodeURIComponent(target), {cache:'no-store'});
     if(r.status === 401){ window.location.href='/admin/login'; return; }
@@ -1240,19 +1304,87 @@ async function loadRouterStatus(target){
       devBar.style.display = 'none';
     }
 
+    var hw = d.hw || {};
+    var ramSum = hw.ram_total_mb
+      ? ('متاح <span class="bidi">' + hw.ram_avail_mb + '/' + hw.ram_total_mb + ' MB</span>')
+      : ('متاح <span class="bidi">' + d.free_ram_mb + ' MB</span>');
+    var tempSum = hw.temp_valid ? (' • 🌡️ <span class="bidi">' + hw.temp_c + '°C</span>') : '';
     document.getElementById('router_summary').innerHTML =
       '<div class="stat"><div class="k">الموديل</div><div class="v ltr">' + escHtml(d.model) + '</div></div>' +
       '<div class="stat"><div class="k">العنوان / MAC</div><div class="v ltr">' + escHtml(d.ip) + ' • ' + escHtml(d.mac||'-') + '</div></div>' +
-      '<div class="stat"><div class="k">مدة التشغيل / RAM</div><div class="v ltr">' + escHtml(d.uptime) + ' | ' + d.free_ram_mb + 'MB</div></div>' +
+      '<div class="stat"><div class="k">مدة التشغيل / الرام / الحرارة</div><div class="v"><span class="bidi">' + escHtml(d.uptime) + '</span> • ' + ramSum + tempSum + '</div></div>' +
       '<div class="stat"><div class="k">ساعة الراوتر / اللمبات</div><div class="v ltr">' + escHtml(d.system_time) + ' • ' + (target === 'we' ? 'HW Only' : (d.led_on === false ? 'LED OFF' : ('LED ON (' + (d.led_active_count||0) + ')'))) + '</div></div>';
 
-    // 1) LAN Ports with Dual-Cable Protection
+    // Detailed Hardware Telemetry Panel (CPU, Cores, Frequency/BogoMIPS, RAM Breakdown, Real Thermal Sensor, Wattage Disclosure)
+    var hwEl = document.getElementById('r_hw_panel');
+    if(hwEl && (hw.soc || hw.ram_total_mb || hw.temp_valid)){
+      var cpuPct = hw.cpu_percent || 0;
+      var cpuBarCls = cpuPct >= 85 ? 'crit' : (cpuPct >= 60 ? 'warn' : '');
+      var freqStr = hw.cpu_freq_mhz ? (hw.cpu_freq_mhz + ' MHz') : (hw.cpu_est_mhz ? ('~' + hw.cpu_est_mhz + ' MHz (تقديري من BogoMIPS)') : 'غير متاح');
+      var ramPct = hw.ram_used_pct || 0;
+      var ramBarCls = ramPct >= 85 ? 'crit' : (ramPct >= 70 ? 'warn' : '');
+      var tempCls = !hw.temp_valid ? 'pill-off' : (hw.temp_c >= 85 ? 'pill-err' : (hw.temp_c >= 70 ? 'pill-warn' : 'pill-on'));
+      var tempState = !hw.temp_valid ? 'غير متاح' : (hw.temp_c >= 85 ? 'مرتفعة — راقب التهوية' : (hw.temp_c >= 70 ? 'دافئة' : 'طبيعية وممتازة'));
+      var tempLim = (hw.temp_warn_c && hw.temp_crit_c) ? ('حدود الحماية: تحذير ' + hw.temp_warn_c + '°C / حرج ' + hw.temp_crit_c + '°C') : 'حساس حراري داخلي مدمج في الشريحة';
+      var pwrNote = target === 'we'
+        ? 'بوردة ZX279128S لا تحتوي على شريحة قياس وات/تيار (PMIC) في النواة — يمكنك متابعة جهد وحرارة وحدة الفايبر من تبويب PON.'
+        : 'بوردة ZX279128S لا تحتوي على شريحة قياس وات/تيار (PMIC) في النواة — يتم عرض القراءات الحقيقية الموثّقة فقط دون تخمين.';
+      hwEl.style.display = 'grid';
+      hwEl.innerHTML =
+        '<div class="hw-card">' +
+          '<div class="hk">🧠 المعالج والأنوية والتردد (CPU)</div>' +
+          '<div class="hv ltr">' + escHtml(hw.soc || 'ZTE SoC') + ' • ' + cpuPct + '%</div>' +
+          '<div class="hw-bar"><i class="' + cpuBarCls + '" style="width:' + Math.min(100, Math.max(3, cpuPct)) + '%"></i></div>' +
+          '<div class="hs">المعمارية: <span class="bidi">' + escHtml(hw.cpu_arch || hw.cpu_model || '-') + '</span><br>الأنوية: <b>' + (hw.cpu_cores || 1) + ' نواة</b> • التردد: <span class="bidi">' + escHtml(freqStr) + '</span>' + (hw.cpu_bogomips ? ('<br>قوة الحساب: <span class="bidi">' + hw.cpu_bogomips + ' BogoMIPS</span> لكل نواة') : '') + '</div>' +
+        '</div>' +
+        '<div class="hw-card">' +
+          '<div class="hk">💾 تفصيل الذاكرة العشوائية (RAM)</div>' +
+          '<div class="hv ltr">متاح ' + (hw.ram_avail_mb || d.free_ram_mb || 0) + ' MB <small style="color:#94a3b8;font-weight:600">/ ' + (hw.ram_total_mb || '-') + ' MB</small></div>' +
+          '<div class="hw-bar"><i class="' + ramBarCls + '" style="width:' + Math.min(100, Math.max(3, ramPct)) + '%"></i></div>' +
+          '<div class="hs">المستخدم فعلياً: <b>' + (hw.ram_used_mb || 0) + ' MB (' + ramPct + '%)</b><br>المتاح الحر (<span class="bidi">MemAvailable</span>): <b style="color:#4ade80">' + (hw.ram_avail_mb || d.free_ram_mb || 0) + ' MB</b> من إجمالي <b>' + (hw.ram_total_mb || 0) + ' MB</b>.</div>' +
+        '</div>' +
+        '<div class="hw-card">' +
+          '<div class="hk">🌡️ درجة حرارة الشريحة الحية (SoC Temp)</div>' +
+          '<div class="hv ltr">' + (hw.temp_valid ? (hw.temp_c + '°C ') : '- ') + '<span class="' + tempCls + '">' + tempState + '</span></div>' +
+          '<div class="hs">المصدر: <span class="bidi">' + escHtml(hw.temp_source || '/proc/tempsensor') + '</span><br>' + escHtml(tempLim) + '</div>' +
+        '</div>' +
+        '<div class="hw-card">' +
+          '<div class="hk">⚡ مستشعر الطاقة (Wattage)</div>' +
+          '<div class="hv"><span class="pill-off">غير مدعوم هاردويرياً</span></div>' +
+          '<div class="hs">' + escHtml(pwrNote) + '</div>' +
+        '</div>';
+    } else if(hwEl) {
+      hwEl.style.display = 'none';
+    }
+
+    // 1) LAN Ports with 3-State Hardware Colors (Green=Connected, Red=Unplugged, Black=PHY Disabled) + Rear Strip
     var ports = d.ports || [];
+    window.lastRouterPorts = ports;
+    window.lastRouterIfaces = d.interfaces || [];
+    var rearEl = document.getElementById('r_ports_rear');
+    if(rearEl){
+      if(ports.length){
+        rearEl.style.display = 'flex';
+        rearEl.innerHTML =
+          '<div style="font-size:12px;color:#cbd5e1;font-weight:700">🔌 لوحة البورتات الخلفية الحية (' + (target === 'we' ? 'WE F670L' : 'Vodafone H1601P') + '):</div>' +
+          '<div class="port-rear-slots">' + ports.map(function(pt){
+            var cls = !pt.admin_enabled ? 'disabled' : (pt.link_up ? 'up' : 'down');
+            var sub = !pt.admin_enabled ? 'معطّل' : (pt.link_up ? ((pt.speed_label && pt.speed_label !== '-') ? pt.speed_label.replace(' Mbps','M') : 'متصل') : 'مفصول');
+            return '<div class="rear-rj ' + cls + '" onclick="openIfaceModal(\'' + escJs(pt.ifname) + '\')" title="اضغط لفتح إعدادات ' + escHtml(pt.alias) + '">' +
+              '<div>' + escHtml(pt.alias) + '</div><div class="ltr" style="font-size:9.5px;opacity:.9">' + escHtml(sub) + '</div></div>';
+          }).join('') + '</div>';
+      } else {
+        rearEl.style.display = 'none';
+      }
+    }
+
     document.getElementById('r_ports_grid').innerHTML = ports.map(function(pt){
-      var isUp = pt.link_up && pt.admin_enabled;
-      var cls = isUp ? 'up' : 'down';
-      var stTxt = !pt.admin_enabled ? 'موقوف إدارياً' : (pt.link_up ? 'متصل وشغال ✓' : 'غير متصل');
-      var spdTxt = (pt.rx_bps || pt.tx_bps) ? ('↓ ' + fmtBps(pt.rx_bps) + ' | ↑ ' + fmtBps(pt.tx_bps)) : pt.ifname;
+      var cls = !pt.admin_enabled ? 'disabled' : (pt.link_up ? 'up' : 'down');
+      var stTxt = !pt.admin_enabled ? 'معطّل هاردويرياً (PHY Off)' : (pt.link_up ? 'متصل وشغّال ✓' : 'مفعّل — غير متصل (لا يوجد كابل)');
+      var linkLine = (pt.admin_enabled && pt.link_up && pt.speed_label && pt.speed_label !== '-')
+        ? (pt.speed_label + (pt.duplex_label && pt.duplex_label !== '-' ? (' ' + pt.duplex_label) : ''))
+        : (!pt.admin_enabled ? 'مغلق من السويتش' : 'بانتظار الكابل');
+      var spdTxt = (pt.rx_bps || pt.tx_bps) ? ('↓ ' + fmtBps(pt.rx_bps) + ' | ↑ ' + fmtBps(pt.tx_bps)) : '↓ 0 bps | ↑ 0 bps';
       var shield = '';
       var roleDesc = 'بورت LAN لتوصيل أجهزة الكمبيوتر أو السويتش أو الأكسس بوينت بالكابل.';
       if(pt.is_bridge_link){
@@ -1262,29 +1394,40 @@ async function loadRouterStatus(target){
         shield = '<div style="margin-bottom:6px"><span class="pill-warn">🛡️ كابل الربط بين الراوترين (محمي)</span></div>';
         roleDesc = 'كابل الربط الداخلي بين فودافون وWE — محمي تلقائياً ضد الإغلاق.';
       }
-      var btnHtml = pt.protected
+      var customTag = pt.custom_saved ? ' <span class="pill-pri" style="font-size:9.5px;padding:1px 6px">⭐ تلقائي</span>' : '';
+      var toggleBtn = pt.protected
         ? '<button class="b-gray" disabled>محمي ضد الإيقاف</button>'
         : (pt.admin_enabled
             ? '<button class="b-red" onclick="togglePort(' + pt.row + ',\'' + escJs(pt.ifname) + '\',false)">إيقاف البورت</button>'
             : '<button class="b-green" onclick="togglePort(' + pt.row + ',\'' + escJs(pt.ifname) + '\',true)">تشغيل البورت</button>');
+      var cfgBtn = '<button class="b-blue" onclick="openIfaceModal(\'' + escJs(pt.ifname) + '\')">⚙️ إعدادات</button>';
       return '<div class="port-box ' + cls + '">' +
         '<div class="rj">RJ45</div>' +
-        '<div class="pname">' + escHtml(pt.alias) + ' <small style="color:#94a3b8">(' + escHtml(pt.ifname) + ')</small></div>' +
-        '<div class="pmeta ltr">' + stTxt + '<br>' + escHtml(spdTxt) + '</div>' +
-        shield + btnHtml +
+        '<div class="pname">' + escHtml(pt.alias) + ' <small style="color:#94a3b8">(' + escHtml(pt.ifname) + ')</small>' + customTag + '</div>' +
+        '<div class="pmeta">' +
+          '<div>' + stTxt + '</div>' +
+          '<div class="ltr" style="color:#7dd3fc;font-weight:700;margin-top:2px">' + escHtml(linkLine) + '</div>' +
+          '<div class="ltr" style="margin-top:2px">' + escHtml(spdTxt) + '</div>' +
+          (pt.mac ? ('<div class="ltr" style="font-size:10px;color:#64748b;margin-top:2px">MAC: ' + escHtml(pt.mac) + '</div>') : '') +
+        '</div>' +
+        shield +
+        '<div class="row-btns">' + toggleBtn + cfgBtn + '</div>' +
         '<span class="set-desc" style="margin-top:8px">' + roleDesc + '</span>' +
       '</div>';
     }).join('') || '<div style="color:#94a3b8">لم يتم رصد بورتات</div>';
 
-    // 2) Wi-Fi Clients
+    // 1.5) MikroTik-Style Interfaces Table
+    renderInterfacesTable();
+
+    // 2) Wi-Fi Clients (Accurate RSSI+SNR badge + readable Arabic connection duration)
     var cl = d.clients || [];
     document.getElementById('r_clients_tb').innerHTML = cl.map(function(c){
       return '<tr><td style="font-weight:700;color:#38bdf8">' + escHtml(c.device_name || '-') + '</td>' +
         '<td class="ltr">' + escHtml(c.ip||'-') + '<div style="font-size:10px;color:#94a3b8">' + escHtml(c.mac) + '</div></td>' +
         '<td class="ltr">' + escHtml(c.band) + '</td>' +
-        '<td>' + sigBadge(c.rssi,'','') + ' <small class="ltr" style="color:#94a3b8">SNR ' + c.snr + 'dB</small></td>' +
+        '<td>' + sigBadge(c.rssi,'','',c.snr) + ' <small class="ltr" style="color:#94a3b8">SNR ' + c.snr + 'dB</small></td>' +
         '<td class="ltr">' + Math.round((c.tx_rate_kbps||0)/1000) + ' Mbps (' + escHtml(c.mode||'-') + ')</td>' +
-        '<td class="ltr">' + (c.link_time_sec||0) + 's</td></tr>';
+        '<td class="ltr" title="' + (c.link_time_sec||0) + ' ثانية">' + fmtDurationAr(c.link_time_sec||0) + '</td></tr>';
     }).join('') || '<tr><td colspan="6" style="color:#64748b;padding:14px">لا توجد أجهزة متصلة بالواي فاي حالياً على هذا الراوتر</td></tr>';
 
     var caps = getRouterCaps(target);
@@ -1460,6 +1603,8 @@ async function loadRouterStatus(target){
     errBox.textContent = 'خطأ في الاتصال بوحدة التحكم: ' + e;
     errBox.style.display = 'block';
     document.getElementById('router_summary').innerHTML = '';
+  }finally{
+    if(seq === routerStatusReqSeq) routerStatusInFlight = false;
   }
 }
 
@@ -2160,6 +2305,188 @@ async function togglePort(row, ifname, enable){
   toast('جارٍ تطبيق الأمر...', false);
   var ok = await apiPost('/admin/api/router/apply', {target:curRouter, action:'port_toggle', port_row:row, ifname:ifname, enable:enable, save:true});
   if(ok) loadRouterStatus(curRouter);
+}
+var curIfaceFilter = 'all';
+var ifaceAutoTimer = null;
+
+function setIfaceFilter(flt, btn){
+  curIfaceFilter = flt || 'all';
+  document.querySelectorAll('.if-flt').forEach(function(b){
+    b.className = (b === btn) ? 'b-blue if-flt' : 'b-gray if-flt';
+  });
+  renderInterfacesTable();
+}
+
+function toggleIfaceAutoRefresh(on){
+  if(ifaceAutoTimer){ clearInterval(ifaceAutoTimer); ifaceAutoTimer = null; }
+  if(on){
+    ifaceAutoTimer = setInterval(function(){
+      var modalOpen = document.getElementById('ifcfgmodal') && document.getElementById('ifcfgmodal').classList.contains('open');
+      if(curRSub === 'interfaces' && !modalOpen && document.getElementById('t_routers').classList.contains('act')){
+        loadRouterStatus(curRouter, true);
+      }
+    }, 4000);
+  }
+}
+
+function renderInterfacesTable(){
+  var tb = document.getElementById('r_ifaces_tb');
+  if(!tb) return;
+  var list = (window.lastRouterIfaces || []).filter(function(x){
+    if(curIfaceFilter === 'all') return true;
+    if(curIfaceFilter === 'wan') return x.type === 'wan' || x.type === 'bridge';
+    return x.type === curIfaceFilter;
+  });
+  var typeBadge = {
+    ethernet: '<span class="pill-pri">Ethernet</span>',
+    wifi:     '<span class="pill-pur">Wi-Fi</span>',
+    wan:      '<span class="pill-warn">WAN</span>',
+    bridge:   '<span class="pill-off">Bridge</span>'
+  };
+  tb.innerHTML = list.map(function(x){
+    var stBadge = !x.admin_up
+      ? '<span class="pill-blk">معطّل (Disabled)</span>'
+      : (x.running ? '<span class="pill-on">متصل (Running)</span>' : '<span class="pill-err">مفعّل — غير متصل</span>');
+    var errs = (x.rx_errs || 0) + (x.tx_errs || 0) + (x.rx_drops || 0) + (x.tx_drops || 0);
+    var errHtml = errs > 0 ? ('<div style="font-size:10px;color:#fca5a5" class="ltr">Err/Drop: ' + errs + '</div>') : '';
+    var star = x.custom_saved ? ' <span class="pill-pri" style="font-size:9.5px;padding:1px 5px" title="يُطبّق تلقائياً عند الإقلاع">⭐</span>' : '';
+    var prot = x.protected ? ' <span title="واجهة محمية (Anti-Lockout)">🛡️</span>' : '';
+    var togBtn = '';
+    if(x.can_toggle){
+      togBtn = x.admin_up
+        ? '<button class="b-red" onclick="quickToggleIface(\'' + escJs(x.name) + '\',' + (x.row >= 0 ? x.row : -1) + ',false,\'' + escJs(x.type) + '\')">تعطيل</button>'
+        : '<button class="b-green" onclick="quickToggleIface(\'' + escJs(x.name) + '\',' + (x.row >= 0 ? x.row : -1) + ',true,\'' + escJs(x.type) + '\')">تشغيل</button>';
+    } else if(x.protected){
+      togBtn = '<button class="b-gray" disabled>محمي</button>';
+    }
+    var cfgBtn = '<button class="b-blue" onclick="openIfaceModal(\'' + escJs(x.name) + '\')">⚙️ إعدادات</button>';
+    return '<tr>' +
+      '<td>' + (typeBadge[x.type] || '') + ' <b>' + escHtml(x.display_name || x.name) + '</b>' + star + prot +
+        '<div class="ltr" style="font-size:10.5px;color:#94a3b8">' + escHtml(x.name) + '</div></td>' +
+      '<td>' + stBadge + '</td>' +
+      '<td class="ltr">' + escHtml(x.link_speed || '-') + '</td>' +
+      '<td class="ltr" style="font-family:Consolas,monospace;font-size:11.5px">' + escHtml(x.mac || '-') +
+        '<div style="font-size:10px;color:#94a3b8">MTU: ' + (x.mtu || 1500) + '</div></td>' +
+      '<td class="ltr" style="font-weight:700;color:#7dd3fc">↓ ' + fmtBps(x.rx_bps || 0) + '<br><span style="color:#a7f3d0">↑ ' + fmtBps(x.tx_bps || 0) + '</span></td>' +
+      '<td class="ltr">↓ ' + fmtBytesShort(x.rx_bytes || 0) + ' | ↑ ' + fmtBytesShort(x.tx_bytes || 0) + errHtml + '</td>' +
+      '<td><div class="row-btns">' + togBtn + cfgBtn + '</div></td>' +
+    '</tr>';
+  }).join('') || '<tr><td colspan="7" style="color:#64748b;padding:14px">لا توجد واجهات مطابقة للفلتر الحالي</td></tr>';
+}
+
+async function quickToggleIface(ifname, row, enable, itype){
+  if(itype === 'ethernet' && row >= 0){
+    return togglePort(row, ifname, enable);
+  }
+  if(!confirm('تأكيد ' + (enable ? 'تشغيل' : 'تعطيل') + ' الواجهة ' + ifname + ' على راوتر ' + curRouter.toUpperCase() + '؟')) return;
+  toast('جارٍ تطبيق الأمر...', false);
+  var ok = await apiPost('/admin/api/router/iface_cfg', {target:curRouter, ifname:ifname, type:itype, row:row, enable:enable});
+  if(ok) loadRouterStatus(curRouter, true);
+}
+
+function openIfaceModal(ifname){
+  var inf = (window.lastRouterIfaces || []).find(function(x){ return x.name === ifname; });
+  var pt = (window.lastRouterPorts || []).find(function(x){ return x.ifname === ifname; });
+  if(!inf && !pt){ toast('تعذر العثور على بيانات الواجهة — اضغط تحديث أولاً', true); return; }
+  var itype = inf ? inf.type : 'ethernet';
+  var row = inf ? inf.row : (pt ? pt.row : -1);
+  var alias = inf ? (inf.display_name || inf.name) : (pt ? pt.alias : ifname);
+  var mac = inf ? (inf.mac || '') : (pt ? (pt.mac || '') : '');
+  var mtu = inf ? (inf.mtu || 1500) : (pt ? (pt.mtu || 1500) : 1500);
+  var en = inf ? !!inf.admin_up : (pt ? !!pt.admin_enabled : true);
+  var prot = inf ? !!inf.protected : (pt ? !!pt.protected : false);
+  var pcfg = (inf && inf.port_cfg) ? inf.port_cfg : (pt || {});
+
+  document.getElementById('ifm_title').textContent = '⚙️ إعدادات ' + alias + ' (' + ifname + ') — ' + (curRouter === 'we' ? 'WE F670L' : 'Vodafone H1601P');
+  document.getElementById('ifm_ifname').value = ifname;
+  document.getElementById('ifm_type').value = itype;
+  document.getElementById('ifm_row').value = row;
+  document.getElementById('ifm_alias').value = alias;
+  document.getElementById('ifm_mtu').value = mtu || 1500;
+  document.getElementById('ifm_mac').value = mac;
+  document.getElementById('ifm_reset_mac').checked = false;
+  document.getElementById('ifm_enable').checked = en;
+  document.getElementById('ifm_enable').disabled = prot;
+
+  var warnEl = document.getElementById('ifm_prot_warn');
+  if(prot){
+    warnEl.style.display = 'block';
+    warnEl.innerHTML = '🛡️ <b>حماية Anti-Lockout مفعّلة:</b> هذه الواجهة حرجة للإنترنت أو الربط بين الراوترين، لذلك تم قفل خيار تعطيلها وعزلها' + ((itype === 'bridge' || itype === 'wan') ? ' وقفل تغيير MAC المباشر عليها.' : '.');
+  } else {
+    warnEl.style.display = 'none';
+  }
+
+  var allowMAC = (itype === 'ethernet' || itype === 'wifi');
+  document.getElementById('ifm_mac_wrap').style.display = allowMAC ? 'block' : 'none';
+  document.getElementById('ifm_en_wrap').style.display = (itype === 'ethernet' || itype === 'wifi') ? 'block' : 'none';
+  document.getElementById('ifm_eth_wrap').style.display = (itype === 'ethernet') ? 'block' : 'none';
+
+  if(itype === 'ethernet'){
+    document.getElementById('ifm_speed').value = String(pcfg.cfg_speed !== undefined ? pcfg.cfg_speed : 0);
+    document.getElementById('ifm_duplex').value = String(pcfg.cfg_duplex !== undefined ? pcfg.cfg_duplex : 0);
+    document.getElementById('ifm_isolate').checked = !!pcfg.isolate;
+    document.getElementById('ifm_isolate').disabled = prot;
+    document.getElementById('ifm_flow').checked = !!pcfg.flow_ctrl;
+    document.getElementById('ifm_eee').checked = !!pcfg.eee;
+  }
+  document.getElementById('ifcfgmodal').classList.add('open');
+}
+
+function closeIfaceModal(){
+  document.getElementById('ifcfgmodal').classList.remove('open');
+}
+
+function genRandomUnicastMAC(){
+  var hex = '0123456789ABCDEF';
+  var b0 = hex[Math.floor(Math.random()*16)] + '26AE'[Math.floor(Math.random()*4)];
+  var parts = [b0];
+  for(var i = 0; i < 5; i++){
+    parts.push(hex[Math.floor(Math.random()*16)] + hex[Math.floor(Math.random()*16)]);
+  }
+  document.getElementById('ifm_mac').value = parts.join(':');
+  document.getElementById('ifm_reset_mac').checked = false;
+}
+
+async function submitIfaceCfg(){
+  var ifname = document.getElementById('ifm_ifname').value;
+  var itype = document.getElementById('ifm_type').value;
+  var row = parseInt(document.getElementById('ifm_row').value, 10);
+  if(isNaN(row)) row = -1;
+  var payload = {
+    target: curRouter,
+    ifname: ifname,
+    type: itype,
+    row: row,
+    alias: document.getElementById('ifm_alias').value.trim(),
+    mtu: parseInt(document.getElementById('ifm_mtu').value, 10) || 1500
+  };
+  if(itype === 'ethernet' || itype === 'wifi'){
+    if(!document.getElementById('ifm_enable').disabled){
+      payload.enable = !!document.getElementById('ifm_enable').checked;
+    }
+    if(document.getElementById('ifm_reset_mac').checked){
+      payload.reset_mac = true;
+    } else {
+      var macVal = document.getElementById('ifm_mac').value.trim();
+      if(macVal) payload.mac = macVal;
+    }
+  }
+  if(itype === 'ethernet'){
+    payload.speed_code = parseInt(document.getElementById('ifm_speed').value, 10) || 0;
+    payload.duplex_code = parseInt(document.getElementById('ifm_duplex').value, 10) || 0;
+    if(!document.getElementById('ifm_isolate').disabled){
+      payload.isolate = !!document.getElementById('ifm_isolate').checked;
+    }
+    payload.flow_ctrl = !!document.getElementById('ifm_flow').checked;
+    payload.eee = !!document.getElementById('ifm_eee').checked;
+  }
+  toast('جارٍ تطبيق وحفظ إعدادات ' + ifname + '...', false);
+  var res = await apiPost('/admin/api/router/iface_cfg', payload, {skipOverview: true});
+  if(res){
+    closeIfaceModal();
+    await loadRouterStatus(curRouter, true);
+    loadOverview(true);
+  }
 }
 async function applyBatch(updates, label, forceExpert){
   if(!confirm('تأكيد تطبيق ' + label + ' على راوتر ' + curRouter.toUpperCase() + ' وحفظ الإعدادات؟')) return;

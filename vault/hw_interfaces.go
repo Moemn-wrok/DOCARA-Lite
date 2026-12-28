@@ -391,12 +391,19 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 	curMTU := 0
 	curDBEn := true
 	curDBSpeed, curDBDuplex := -1, -1
+	curDBIsolate, curDBFlow, curDBEEE := false, false, false
+	curAlias := ""
+	curWifiUp := false
 
 	for _, pt := range cur.Ports {
 		if strings.EqualFold(pt.IFName, ifn) {
 			ethRow = pt.Row
 			wantUp = pt.AdminEnabled
 			curDBEn = pt.AdminEnabled
+			curDBIsolate = pt.Isolate
+			curDBFlow = pt.FlowCtrl
+			curDBEEE = pt.EEE
+			curAlias = strings.TrimSpace(pt.Alias)
 			curDBSpeed = pt.CfgSpeed
 			curDBDuplex = pt.CfgDuplex
 			curMAC = pt.MAC
@@ -415,8 +422,12 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 			if curMTU == 0 {
 				curMTU = inf.MTU
 			}
+			if curAlias == "" {
+				curAlias = strings.TrimSpace(inf.DisplayName)
+			}
 			if itype != "ethernet" {
 				wantUp = inf.AdminUp
+				curWifiUp = inf.AdminUp && inf.Running
 			}
 			break
 		}
@@ -451,7 +462,7 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 
 	if itype == "ethernet" && ethRow >= 0 && ethRow <= 7 {
 		portIdx := vaultEthPortIdx(ifn, ethRow)
-		if alias != "" {
+		if alias != "" && alias != curAlias {
 			if isVaultASCIIAlias(alias) && !isProt {
 				cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set EthPortConfProduct %d AliasName '%s'", ethRow, alias))
 				dbTouched = true
@@ -459,7 +470,7 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 			ov.Alias = alias
 			notes = append(notes, "الاسم="+alias)
 		}
-		if req.Isolate != nil {
+		if req.Isolate != nil && !isProt && *req.Isolate != curDBIsolate {
 			v := "0"
 			if *req.Isolate {
 				v = "1"
@@ -467,8 +478,9 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 			cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set EthPortConfProduct %d PortIsolateEn %s", ethRow, v))
 			ov.Isolate = req.Isolate
 			dbTouched = true
+			notes = append(notes, "عزل="+v)
 		}
-		if req.FlowCtrl != nil {
+		if req.FlowCtrl != nil && *req.FlowCtrl != curDBFlow {
 			v := "0"
 			if *req.FlowCtrl {
 				v = "1"
@@ -476,8 +488,9 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 			cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set EthPortConfProduct %d FlowCtlEn %s", ethRow, v))
 			ov.FlowCtrl = req.FlowCtrl
 			dbTouched = true
+			notes = append(notes, "FlowCtrl="+v)
 		}
-		if req.EEE != nil {
+		if req.EEE != nil && *req.EEE != curDBEEE {
 			v := "0"
 			if *req.EEE {
 				v = "1"
@@ -485,6 +498,7 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 			cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set EthPortConfProduct %d EEEEnable %s", ethRow, v))
 			ov.EEE = req.EEE
 			dbTouched = true
+			notes = append(notes, "EEE="+v)
 		}
 		if req.SpeedCode != nil || req.DuplexCode != nil {
 			sc, dc := 0, 0
@@ -534,17 +548,27 @@ func (rc *RouterController) handleIfaceCfg(w http.ResponseWriter, r *http.Reques
 			notes = append(notes, "الاسم="+alias)
 		}
 		if req.Enable != nil {
-			enVal, ifSt := "0", "down"
-			if *req.Enable {
-				enVal, ifSt = "1", "up"
+			if !*req.Enable {
+				if req.Row >= 0 && req.Row <= 16 {
+					cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set WLANCfg %d Enable 0", req.Row))
+					dbTouched = true
+				}
+				cmds = append(cmds, fmt.Sprintf("ifconfig %s down", ifn))
+				ov.Enable = req.Enable
+				notes = append(notes, "الحالة=down")
+			} else {
+				if req.Row >= 0 && req.Row <= 16 {
+					cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set WLANCfg %d Enable 1", req.Row))
+					dbTouched = true
+				}
+				// Security Guard: never run raw `ifconfig wlanX up` on WE MT7603/MT7613 without WPA2PSK key sync
+				if !curWifiUp {
+					notes = append(notes, "تفعيل DB (فعّل البث المشفّر من تبويب الواي فاي أو أعد تشغيل WE)")
+				} else {
+					notes = append(notes, "الواجهة مفعّلة ومشفّرة بالفعل")
+				}
+				ov.Enable = req.Enable
 			}
-			if req.Row >= 0 && req.Row <= 16 {
-				cmds = append(cmds, fmt.Sprintf("sendcmd 1 DB set WLANCfg %d Enable %s", req.Row, enVal))
-				dbTouched = true
-			}
-			cmds = append(cmds, fmt.Sprintf("ifconfig %s %s", ifn, ifSt))
-			ov.Enable = req.Enable
-			notes = append(notes, "الحالة="+ifSt)
 		}
 	} else if alias != "" {
 		ov.Alias = alias

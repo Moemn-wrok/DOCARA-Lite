@@ -15,7 +15,7 @@ $Targets = @(
     @{ Name="mipsle"; GOOS="linux"; GOARCH="mipsle"; GOARM="";  GOMIPS="softfloat" }
 )
 
-Write-Host "=== Building DOCARA-Lite v7.3.1-public (Zero-Dependency Go Binaries) ===" -ForegroundColor Cyan
+Write-Host "=== Building DOCARA-Lite v7.3.2-public (Zero-Dependency Go Binaries) ===" -ForegroundColor Cyan
 
 foreach ($t in $Targets) {
     $env:CGO_ENABLED = "0"

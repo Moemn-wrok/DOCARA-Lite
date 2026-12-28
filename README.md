@@ -43,7 +43,7 @@
 
 **حمّل حاجتين فقط من الصفحة دي:**
 1. **ملفات المشروع والأدوات:** اضغط الزر الأخضر **`<> Code`** فوق ← اختار **`Download ZIP`** ← فك الضغط في مجلد على سطح المكتب اسمه `DOCARA-Lite`.
-2. **ملفات التشغيل الجاهزة (Binaries):** افتح صفحة **[Releases (v7.3.1-public)](https://github.com/DrAhmedReda/DOCARA-Lite/releases/latest)**، ونزّل الملف المناسب لراوترك:
+2. **ملفات التشغيل الجاهزة (Binaries):** افتح صفحة **[Releases (v7.3.2-public)](https://github.com/DrAhmedReda/DOCARA-Lite/releases/latest)**، ونزّل الملف المناسب لراوترك:
    * لو راوترك **Vodafone ZTE H1601P V9** أو **WE ZTE F670L**:
      * للوضع الفردي (راوتر واحد): حمّل **`docara_portal_armv5`** وأعد تسميته إلى **`docara_portal`** (بدون أي امتداد).
      * للوضع المزدوج (راوترين): حمّل **`docara_portal_armv5`** (وسمّيه **`docara_portal`**) + حمّل **`docara_vault_armv5`** (وسمّيه **`docara_vault`**).

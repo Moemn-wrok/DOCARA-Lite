@@ -9,6 +9,7 @@ import "html/template"
 var adminTpl = template.Must(template.New("admin").Parse(adminHTMLHeadAndBody + adminJSBlock))
 
 const adminJSBlock = `<script>
+window.DOCARA_VERSION = "{{.AppVersion}}";
 var lastData = null;
 var curTab = 't_users';
 var curRouter = 'vf';
@@ -28,7 +29,155 @@ var lastDHCPServerIP = '';
 var overviewReqSeq = 0;
 var overviewInFlight = false;
 var routerStatusReqSeq = 0;
+var ponReqSeq = 0;
+var ledsCredsReqSeq = 0;
+var dbViewReqSeq = 0;
+var backupsReqSeq = 0;
 var otaPollInFlight = false;
+
+var ROUTER_CAPS = {
+  vf: {
+    allowedSubs: ['ports', 'wifi', 'leds_creds', 'wan', 'db', 'backup'],
+    hasPON: false,
+    hasWAN: true,
+    hasPortalCfg: true,
+    hasMT7916: true,
+    hasDualBandSync: true,
+    wanLabel: 'PPPoE وخط DSL',
+    ledsCredsLabel: 'اللمبات 💡 وحسابات فودافون',
+    ledsTitle: '💡 حالة لمبات راوتر فودافون (H1601P V9 — قراءة هاردوير حية)',
+    credsTitle: '🔐 إدارة كلمات مرور فودافون وأدمن البورتال (Anti-Lockout + اختبار حي)',
+    credsWarn: '<strong>قواعد الأمان لراوتر فودافون (H1601P V9):</strong> يُمنع إدخال المسافات أو الرموز <span class="bidi">\' &quot; \\ &#96; ;</span>. عند تعديل حساب فودافون الرئيسي (<span class="bidi">DevAuthInfo Row 0</span>) يتم إجراء <b>اختبار Telnet فوري</b> عبر WE مع تراجع تلقائي عند الفشل، ومزامنة <span class="bidi">routers_auth.json</span> و<span class="bidi">vf_creds.env</span>.',
+    dbRouterLabel: 'قاعدة بيانات راوتر فودافون (H1601P V9 — sendcmd DB)',
+    backupInfo: '<strong>النسخ الاحتياطي لكونفيج فودافون (H1601P V9 — <span class="bidi">db_user_cfg.xml</span>):</strong> يحفظ نسخة طبق الأصل داخل <span class="bidi">apps/backups/</span> على الفلاشة بتوقيت القاهرة.',
+    backupPrefix: 'vf_',
+    backupTh: 'نسخ فودافون (H1601P V9) على الفلاشة'
+  },
+  we: {
+    allowedSubs: ['ports', 'wifi', 'pon', 'leds_creds', 'db', 'backup'],
+    hasPON: true,
+    hasWAN: false,
+    hasPortalCfg: false,
+    hasMT7916: false,
+    hasDualBandSync: false,
+    wanLabel: 'إعدادات WAN',
+    ledsCredsLabel: 'اللمبات 💡 وحسابات WE',
+    ledsTitle: '💡 حالة لمبات راوتر WE (F670L — قراءة هاردوير حية)',
+    credsTitle: '🔐 إدارة كلمات مرور راوتر WE (F670L — ويب + Telnet)',
+    credsWarn: '<strong>قواعد الأمان لراوتر WE (F670L):</strong> يُمنع إدخال المسافات أو الرموز <span class="bidi">\' &quot; \\ &#96; ;</span>. عند تحديث حساب <span class="bidi">TelnetCfg</span> يتم إجراء اختبار دخول فوري لمنع فقدان الاتصال.',
+    dbRouterLabel: 'قاعدة بيانات راوتر WE (F670L — sendcmd DB)',
+    backupInfo: '<strong>النسخ الاحتياطي لكونفيج WE (F670L — <span class="bidi">db_user_cfg.xml</span>):</strong> يحفظ نسخة طبق الأصل داخل <span class="bidi">apps/backups/</span> على الفلاشة بتوقيت القاهرة.',
+    backupPrefix: 'we_',
+    backupTh: 'نسخ WE (F670L) على الفلاشة'
+  }
+};
+
+function getRouterCaps(target){
+  return ROUTER_CAPS[target === 'we' ? 'we' : 'vf'];
+}
+
+function setElDisplay(id, show){
+  var el = document.getElementById(id);
+  if(el) el.style.display = show ? '' : 'none';
+}
+
+function applyRouterIsolation(target){
+  var t = (target === 'we') ? 'we' : 'vf';
+  var caps = getRouterCaps(t);
+  var isVF = (t === 'vf');
+
+  document.querySelectorAll('.subtab[data-rsub]').forEach(function(btn){
+    var sid = btn.getAttribute('data-rsub');
+    var allowed = caps.allowedSubs.indexOf(sid) >= 0;
+    btn.style.display = allowed ? '' : 'none';
+    if(sid === 'wan') btn.textContent = caps.wanLabel;
+    if(sid === 'leds_creds') btn.textContent = caps.ledsCredsLabel;
+  });
+
+  if(caps.allowedSubs.indexOf(curRSub) < 0){
+    curRSub = 'ports';
+  }
+  document.querySelectorAll('.rsub').forEach(function(p){ p.classList.remove('act'); });
+  document.querySelectorAll('.subtab').forEach(function(b){ b.classList.remove('act'); });
+  var activePanel = document.getElementById('rsub_' + curRSub);
+  if(activePanel) activePanel.classList.add('act');
+  var activeBtn = document.querySelector('.subtab[data-rsub="' + curRSub + '"]');
+  if(activeBtn) activeBtn.classList.add('act');
+
+  // Strict card/section isolation in rsub_leds_creds
+  setElDisplay('led_card_vf', isVF);
+  setElDisplay('led_card_we', !isVF);
+  setElDisplay('cred_card_vf', isVF);
+  setElDisplay('cred_card_portal', isVF);
+  setElDisplay('cred_card_we', !isVF);
+  var ledsTitle = document.getElementById('leds_card_title');
+  if(ledsTitle) ledsTitle.textContent = caps.ledsTitle;
+  var credsTitle = document.getElementById('creds_card_title');
+  if(credsTitle) credsTitle.textContent = caps.credsTitle;
+  var credsWarn = document.getElementById('creds_warn_box');
+  if(credsWarn) credsWarn.innerHTML = caps.credsWarn;
+
+  // Strict section isolation in rsub_wifi
+  setElDisplay('r_mt7916_live', caps.hasMT7916);
+  setElDisplay('r_dualband_wrap', caps.hasDualBandSync);
+  if(!caps.hasMT7916){
+    var mtEl = document.getElementById('r_mt7916_live');
+    if(mtEl) mtEl.innerHTML = '';
+  }
+  if(!caps.hasDualBandSync){
+    var dbEl = document.getElementById('r_dualband_wrap');
+    if(dbEl) dbEl.innerHTML = '';
+  }
+
+  // Strict source isolation in rsub_db
+  var dbRouterOpt = document.getElementById('db_opt_router');
+  if(dbRouterOpt) dbRouterOpt.textContent = caps.dbRouterLabel;
+  var dbPortalOpt = document.getElementById('db_opt_portal_cfg');
+  var dbSrc = document.getElementById('db_source');
+  if(dbPortalOpt){
+    dbPortalOpt.style.display = caps.hasPortalCfg ? '' : 'none';
+    dbPortalOpt.disabled = !caps.hasPortalCfg;
+  }
+  if(!caps.hasPortalCfg && dbSrc && dbSrc.value !== 'router'){
+    dbSrc.value = 'router';
+  }
+  var showRouterDB = (!dbSrc || dbSrc.value === 'router');
+  setElDisplay('db_filter_wrap', showRouterDB);
+  setElDisplay('db_select_wrap', showRouterDB);
+
+  // Strict trigger isolation in rsub_backup
+  setElDisplay('btn_backup_vf', isVF);
+  setElDisplay('btn_backup_we', !isVF);
+  var bakInfo = document.getElementById('backup_info_box');
+  if(bakInfo) bakInfo.innerHTML = caps.backupInfo;
+  var bakTh = document.getElementById('th_backups_name');
+  if(bakTh) bakTh.textContent = caps.backupTh;
+}
+
+function clearRouterPanels(){
+  var clearHtml = ['router_summary','r_ports_grid','r_clients_tb','r_mt7916_live','r_dualband_wrap','r_ssids_wrap','r_radios_wrap','r_wan_wrap','db_select','db_rows_wrap','creds_summary_wrap','tb_backups','pon_status_bar'];
+  clearHtml.forEach(function(id){
+    var el = document.getElementById(id);
+    if(el) el.innerHTML = '';
+  });
+  var devBar = document.getElementById('r_devinfo_bar');
+  if(devBar){ devBar.innerHTML = ''; devBar.style.display = 'none'; }
+  var errBox = document.getElementById('router_err');
+  if(errBox){ errBox.textContent = ''; errBox.style.display = 'none'; }
+  var dbFilter = document.getElementById('db_filter');
+  if(dbFilter) dbFilter.value = '';
+  var expChk = document.getElementById('db_expert_chk');
+  if(expChk) expChk.checked = false;
+  var ponWrap = document.getElementById('pon_content_wrap');
+  if(ponWrap) ponWrap.innerHTML = '<div class="hint">اضغط «تحديث قراءات الليزر والـ PON» لسحب بيانات الخط والليزر الآن.</div>';
+  var ponBtn = document.getElementById('btn_pon_secrets');
+  if(ponBtn) ponBtn.textContent = '👁️ إظهار القيم السرية';
+  lastPONData = null;
+  ponShowSecrets = false;
+  allDBTables = [];
+  lastLoadedDBTable = '';
+  lastLoadedDBRows = null;
+}
 
 function getVaultIP(){
   try{
@@ -125,18 +274,33 @@ function showTab(id, btn){
   if(id === 't_dhcp'){ loadDHCP(); }
   if(id === 't_events'){ loadEvents(); }
   if(id === 't_ota'){ loadOTAStatus(); }
-  if(id === 't_routers'){ loadRouterAuth(); loadRouterStatus(curRouter); loadBackupsList(); }
+  if(id === 't_routers'){
+    applyRouterIsolation(curRouter);
+    loadRouterAuth();
+    loadRouterStatus(curRouter);
+    if(curRSub === 'backup'){ loadBackupsList(); }
+    if(curRSub === 'pon' && getRouterCaps(curRouter).hasPON && !lastPONData){ loadPONVoIP(); }
+    if(curRSub === 'leds_creds'){ loadLEDsAndCreds(); }
+  }
 }
 
 function showRSub(id, btn){
+  var caps = getRouterCaps(curRouter);
+  if(caps.allowedSubs.indexOf(id) < 0){
+    id = 'ports';
+    btn = null;
+  }
   curRSub = id;
   document.querySelectorAll('.rsub').forEach(function(p){ p.classList.remove('act'); });
   document.querySelectorAll('.subtab').forEach(function(b){ b.classList.remove('act'); });
-  document.getElementById('rsub_' + id).classList.add('act');
-  if(btn) btn.classList.add('act');
+  var panel = document.getElementById('rsub_' + id);
+  if(panel) panel.classList.add('act');
+  var targetBtn = btn || document.querySelector('.subtab[data-rsub="' + id + '"]');
+  if(targetBtn) targetBtn.classList.add('act');
   if(id === 'backup'){ loadBackupsList(); }
-  if(id === 'pon' && !lastPONData){ loadPONVoIP(); }
+  if(id === 'pon' && caps.hasPON && !lastPONData){ loadPONVoIP(); }
   if(id === 'leds_creds'){ loadLEDsAndCreds(); }
+  if(id === 'db'){ onDBSourceChange(); }
 }
 
 function setKeepalivePreset(sec){
@@ -187,7 +351,7 @@ async function loadOverview(force){
     lastData = d;
 
     var kaSec = (d.keepalive_timeout_sec !== undefined ? d.keepalive_timeout_sec : 60);
-    if(d.version) document.getElementById('app_ver').textContent = d.version;
+    if(d.version){ document.getElementById('app_ver').textContent = d.version; window.DOCARA_VERSION = d.version; }
     document.getElementById('hdr_clock').textContent = (d.time_synced ? '🕒 ' : '⚠️ ') + (d.cairo_time || '--:--:--');
     document.getElementById('saved_at').textContent = d.saved_at || '-';
     document.getElementById('mt_seq').textContent = d.mikrotik_seq;
@@ -1015,12 +1179,20 @@ async function saveRouterAuth(){
   }
 }
 function selectRouter(t){
+  t = (t === 'we') ? 'we' : 'vf';
   curRouter = t;
   document.getElementById('rcard_vf').classList.toggle('sel', t === 'vf');
   document.getElementById('rcard_we').classList.toggle('sel', t === 'we');
-  lastLoadedDBTable = '';
-  document.getElementById('db_rows_wrap').innerHTML = '';
+  ++ponReqSeq;
+  ++ledsCredsReqSeq;
+  ++dbViewReqSeq;
+  ++backupsReqSeq;
+  clearRouterPanels();
+  applyRouterIsolation(t);
   loadRouterStatus(t);
+  if(curRSub === 'backup'){ loadBackupsList(); }
+  if(curRSub === 'leds_creds'){ loadLEDsAndCreds(); }
+  if(curRSub === 'pon' && getRouterCaps(t).hasPON){ loadPONVoIP(); }
 }
 function fmtBps(v){
   if(!v) return '0 bps';
@@ -1033,6 +1205,7 @@ async function loadRouterStatus(target){
   var seq = ++routerStatusReqSeq;
   var errBox = document.getElementById('router_err');
   errBox.style.display = 'none';
+  document.getElementById('router_summary').innerHTML = '<div class="stat" style="grid-column:1/-1;color:#94a3b8">جارٍ سحب الحالة الحية من ' + (target === 'we' ? 'راوتر WE (F670L)' : 'راوتر فودافون (H1601P V9)') + '...</div>';
   document.getElementById('r_ports_grid').innerHTML = '<div style="color:#94a3b8;padding:12px">جارٍ سحب الحالة الحية من الراوتر...</div>';
   try{
     var r = await fetch('/admin/api/router/status?target=' + encodeURIComponent(target), {cache:'no-store'});
@@ -1042,6 +1215,7 @@ async function loadRouterStatus(target){
     if(!d.ok){
       errBox.textContent = d.error || 'تعذر قراءة بيانات الراوتر';
       errBox.style.display = 'block';
+      document.getElementById('router_summary').innerHTML = '';
       document.getElementById('r_ports_grid').innerHTML = '';
       return;
     }
@@ -1112,9 +1286,10 @@ async function loadRouterStatus(target){
         '<td class="ltr">' + (c.link_time_sec||0) + 's</td></tr>';
     }).join('') || '<tr><td colspan="6" style="color:#64748b;padding:14px">لا توجد أجهزة متصلة بالواي فاي حالياً على هذا الراوتر</td></tr>';
 
+    var caps = getRouterCaps(target);
     // 2.5) MT7916 Live Driver Banner (VF only)
     var mtBox = document.getElementById('r_mt7916_live');
-    if(target === 'vf' && d.mt7916_live){
+    if(caps.hasMT7916 && d.mt7916_live){
       var b0 = d.mt7916_live['2.4GHz'] || {};
       var b1 = d.mt7916_live['5GHz'] || {};
       mtBox.innerHTML = '<div class="ok-box"><strong>القراءة الفعلية الحية من درايفر شريحة <span class="bidi">MT7916</span>:</strong> ' +
@@ -1124,9 +1299,9 @@ async function loadRouterStatus(target){
       mtBox.innerHTML = '';
     }
 
-    // 3) DualBandSync
+    // 3) DualBandSync (VF only)
     var dbWrap = document.getElementById('r_dualband_wrap');
-    if(d.dual_band_sync !== undefined && d.dual_band_sync !== null){
+    if(caps.hasDualBandSync && d.dual_band_sync !== undefined && d.dual_band_sync !== null){
       dbWrap.innerHTML = '<div class="opt-card">' +
         '<div class="opt-hdr"><h4>توحيد الترددات (DualBandSync / Band Steering)</h4>' +
         '<button class="b-green" onclick="applyDualBandSync()">تطبيق وتأكيد</button></div>' +
@@ -1224,57 +1399,72 @@ async function loadRouterStatus(target){
       '</div>';
     }).join('');
 
-    // 6) PPPoE & DSL
+    // 6) PPPoE & DSL (strictly isolated by router capability)
     var wh = '';
-    if(d.pppoe){
-      var pp = d.pppoe;
-      wh += '<div class="opt-card">' +
-        '<div class="opt-hdr"><h4>إعدادات اتصال الإنترنت (PPPoE • ' + escHtml(pp.name || pp.view_name) + ')</h4>' +
-        '<button class="b-green" onclick="applyPPPoE(' + pp.row + ')">تطبيق وتأكيد PPPoE</button></div>' +
-        '<div class="form-grid">' +
-          '<div><label>اسم مستخدم الخط (PPPoE Username)</label><input id="pp_u" value="' + escHtml(pp.username) + '" style="direction:ltr">' +
-          '<span class="set-desc">اسم مستخدم خط الإنترنت المقدم من الشركة.</span></div>' +
-          '<div><label>كلمة مرور الخط (PPPoE Password)</label>' +
-            '<div class="pw-row">' +
-              '<input id="pp_p" type="password" value="' + escHtml(pp.password) + '" style="direction:ltr">' +
-              '<button type="button" class="pw-btn" onclick="togglePw(\'pp_p\',this)">👁️ إظهار</button>' +
-            '</div>' +
-            '<span class="set-desc">اتركها بدون تعديل لو ظاهرة كنجوم حتى لا يتغير الاشتراك.</span></div>' +
-          '<div><label>حجم الحزمة (MTU / MaxMRUSize)</label><input id="pp_mru" type="number" value="' + escHtml(pp.max_mru) + '" style="direction:ltr">' +
-          '<span class="set-desc">القيمة القياسية هي <span class="bidi">1492</span>.</span></div>' +
-        '</div>' +
-        '<div class="tog-item"><label><input type="checkbox" id="pp_en" ' + (pp.enable?'checked':'') + '> تفعيل اتصال PPPoE الرئيسي</label>' +
-        '<span class="set-desc">المسؤول عن سحب الـ IP الخارجي وتوصيل الإنترنت للراوتر بالكامل.</span></div>' +
-      '</div>';
+    if(caps.hasWAN){
+      if(d.pppoe){
+        var pp = d.pppoe;
+        wh += '<div class="opt-card">' +
+          '<div class="opt-hdr"><h4>إعدادات اتصال الإنترنت (PPPoE • ' + escHtml(pp.name || pp.view_name) + ')</h4>' +
+          '<button class="b-green" onclick="applyPPPoE(' + pp.row + ')">تطبيق وتأكيد PPPoE</button></div>' +
+          '<div class="form-grid">' +
+            '<div><label>اسم مستخدم الخط (PPPoE Username)</label><input id="pp_u" value="' + escHtml(pp.username) + '" style="direction:ltr">' +
+            '<span class="set-desc">اسم مستخدم خط الإنترنت المقدم من الشركة.</span></div>' +
+            '<div><label>كلمة مرور الخط (PPPoE Password)</label>' +
+              '<div class="pw-row">' +
+                '<input id="pp_p" type="password" value="' + escHtml(pp.password) + '" style="direction:ltr">' +
+                '<button type="button" class="pw-btn" onclick="togglePw(\'pp_p\',this)">👁️ إظهار</button>' +
+              '</div>' +
+              '<span class="set-desc">اتركها بدون تعديل لو ظاهرة كنجوم حتى لا يتغير الاشتراك.</span></div>' +
+            '<div><label>حجم الحزمة (MTU / MaxMRUSize)</label><input id="pp_mru" type="number" value="' + escHtml(pp.max_mru) + '" style="direction:ltr">' +
+            '<span class="set-desc">القيمة القياسية هي <span class="bidi">1492</span>.</span></div>' +
+          '</div>' +
+          '<div class="tog-item"><label><input type="checkbox" id="pp_en" ' + (pp.enable?'checked':'') + '> تفعيل اتصال PPPoE الرئيسي</label>' +
+          '<span class="set-desc">المسؤول عن سحب الـ IP الخارجي وتوصيل الإنترنت للراوتر بالكامل.</span></div>' +
+        '</div>';
+      }
+      if(d.dsl){
+        var ds = d.dsl;
+        wh += '<div class="opt-card">' +
+          '<div class="opt-hdr"><h4>إعدادات خط التليفون الأرضي (VDSL2 / ADSL Line)</h4>' +
+          '<button class="b-green" onclick="applyDSL(' + ds.row + ')">تطبيق وتأكيد DSL</button></div>' +
+          '<div class="toggles-grid">' +
+            '<div class="tog-item"><label><input type="checkbox" id="ds_en" ' + (ds.enable?'checked':'') + '> تفعيل خط الـ DSL</label></div>' +
+            '<div class="tog-item"><label><input type="checkbox" id="ds_bs" ' + (ds.bitswap?'checked':'') + '> BitSwap</label></div>' +
+            '<div class="tog-item"><label><input type="checkbox" id="ds_sra" ' + (ds.sra?'checked':'') + '> SRA</label></div>' +
+            '<div class="tog-item"><label><input type="checkbox" id="ds_gds" ' + (ds.ginp_ds?'checked':'') + '> G.INP Downstream</label></div>' +
+            '<div class="tog-item"><label><input type="checkbox" id="ds_gus" ' + (ds.ginp_us?'checked':'') + '> G.INP Upstream</label></div>' +
+            '<div class="tog-item"><label><input type="checkbox" id="ds_vec" ' + (ds.vectoring?'checked':'') + '> Vectoring</label></div>' +
+          '</div>' +
+        '</div>';
+      }
+      document.getElementById('r_wan_wrap').innerHTML = wh || '<div class="hint">لم يتم رصد بيانات PPPoE أو DSL حالياً على راوتر فودافون.</div>';
+    } else {
+      document.getElementById('r_wan_wrap').innerHTML = '';
     }
-    if(d.dsl){
-      var ds = d.dsl;
-      wh += '<div class="opt-card">' +
-        '<div class="opt-hdr"><h4>إعدادات خط التليفون الأرضي (VDSL2 / ADSL Line)</h4>' +
-        '<button class="b-green" onclick="applyDSL(' + ds.row + ')">تطبيق وتأكيد DSL</button></div>' +
-        '<div class="toggles-grid">' +
-          '<div class="tog-item"><label><input type="checkbox" id="ds_en" ' + (ds.enable?'checked':'') + '> تفعيل خط الـ DSL</label></div>' +
-          '<div class="tog-item"><label><input type="checkbox" id="ds_bs" ' + (ds.bitswap?'checked':'') + '> BitSwap</label></div>' +
-          '<div class="tog-item"><label><input type="checkbox" id="ds_sra" ' + (ds.sra?'checked':'') + '> SRA</label></div>' +
-          '<div class="tog-item"><label><input type="checkbox" id="ds_gds" ' + (ds.ginp_ds?'checked':'') + '> G.INP Downstream</label></div>' +
-          '<div class="tog-item"><label><input type="checkbox" id="ds_gus" ' + (ds.ginp_us?'checked':'') + '> G.INP Upstream</label></div>' +
-          '<div class="tog-item"><label><input type="checkbox" id="ds_vec" ' + (ds.vectoring?'checked':'') + '> Vectoring</label></div>' +
-        '</div>' +
-      '</div>';
-    }
-    document.getElementById('r_wan_wrap').innerHTML = wh || '<div class="warn-box">هذا الراوتر يعمل كـ GPON Bridge / Vault ولا يملك اشتراك PPPoE نشط هنا (الاتصال يتم على راوتر فودافون).</div>';
 
     allDBTables = d.tables || [];
     filterDBTables();
+    if(curRSub === 'db'){
+      var dbSrcEl = document.getElementById('db_source');
+      var dbSelEl = document.getElementById('db_select');
+      if((!dbSrcEl || dbSrcEl.value === 'router') && dbSelEl && dbSelEl.value){
+        loadSmartConfigView();
+      }
+    }
   }catch(e){
     if(seq !== routerStatusReqSeq || target !== curRouter) return;
     errBox.textContent = 'خطأ في الاتصال بوحدة التحكم: ' + e;
     errBox.style.display = 'block';
+    document.getElementById('router_summary').innerHTML = '';
   }
 }
 
 // --- WE PON / Optical / VoIP / VLAN / TR-069 Center ---
 async function loadPONVoIP(){
+  var target = curRouter;
+  if(!getRouterCaps(target).hasPON) return;
+  var seq = ++ponReqSeq;
   var wrap = document.getElementById('pon_content_wrap');
   var vHost = getVaultIP() || 'Vault';
   wrap.innerHTML = '<div style="color:#94a3b8;padding:12px">جارٍ قراءة شريحة الليزر وبيانات setmac والـ VoIP من راوتر WE (' + escHtml(vHost) + ')...</div>';
@@ -1282,6 +1472,7 @@ async function loadPONVoIP(){
     var r = await fetch('/admin/api/router/pon_voip', {cache:'no-store'});
     if(r.status === 401){ window.location.href='/admin/login'; return; }
     var d = await r.json();
+    if(seq !== ponReqSeq || target !== curRouter || !getRouterCaps(curRouter).hasPON) return;
     if(!d.ok){
       wrap.innerHTML = '<div class="err-box">' + escHtml(d.error || 'تعذر قراءة بيانات الفايبر من WE') + '</div>';
       return;
@@ -1289,6 +1480,7 @@ async function loadPONVoIP(){
     lastPONData = d;
     renderPONVoIP();
   }catch(e){
+    if(seq !== ponReqSeq || target !== curRouter || !getRouterCaps(curRouter).hasPON) return;
     wrap.innerHTML = '<div class="err-box">خطأ اتصال بـ WE Vault: ' + escHtml(e) + '</div>';
   }
 }
@@ -1410,8 +1602,9 @@ function exportPONBackup(fmt){
     ext = 'json';
   } else {
     var p = d.pon || {}, o = d.optical || {}, v = d.voip || {}, t = d.tr069 || {};
+    var ver = window.DOCARA_VERSION || (document.getElementById('app_ver') ? document.getElementById('app_ver').textContent.trim() : '');
     content = [
-      '=== DOCARA-Lite v7.3.1 — WE F670L Fiber & VoIP Backup ===',
+      '=== DOCARA-Lite ' + ver + ' — WE F670L Fiber & VoIP Backup ===',
       'Captured At: ' + (d.captured_at || ''),
       '',
       '[GPON IDENTITY]',
@@ -1454,35 +1647,48 @@ function exportPONBackup(fmt){
 
 // --- Live Hardware LED Monitor & Credentials Manager ---
 async function loadLEDsAndCreds(){
+  var target = curRouter;
+  var seq = ++ledsCredsReqSeq;
   try{
     var r1 = await fetch('/admin/api/router/leds', {cache:'no-store'});
+    if(seq !== ledsCredsReqSeq || target !== curRouter) return;
     if(r1.ok){
       var ld = await r1.json();
+      if(seq !== ledsCredsReqSeq || target !== curRouter) return;
       if(ld.ok){
-        var vfSt = document.getElementById('led_vf_state');
-        var act = ld.vf_active_count || 0;
-        var tot = ld.vf_total_count || 11;
-        vfSt.textContent = ld.vf_led_on ? ('منوّرة الآن (' + act + ' / ' + tot + ' لمبة)') : ('مطفية بالكامل (0 / ' + tot + ')');
-        vfSt.className = ld.vf_led_on ? 'pill-on' : 'pill-off';
-        if(ld.vf_hw_note) document.getElementById('led_vf_persist').textContent = ld.vf_hw_note;
-
-        var weSt = document.getElementById('led_we_state');
-        weSt.textContent = 'غير مدعوم برمجياً بأمان';
-        weSt.className = 'pill-warn';
-        if(ld.we_hw_note) document.getElementById('led_we_persist').textContent = ld.we_hw_note;
+        if(target === 'vf'){
+          var vfSt = document.getElementById('led_vf_state');
+          var act = ld.vf_active_count || 0;
+          var tot = ld.vf_total_count || 11;
+          vfSt.textContent = ld.vf_led_on ? ('منوّرة الآن (' + act + ' / ' + tot + ' لمبة)') : ('مطفية بالكامل (0 / ' + tot + ')');
+          vfSt.className = ld.vf_led_on ? 'pill-on' : 'pill-off';
+          if(ld.vf_hw_note) document.getElementById('led_vf_persist').textContent = ld.vf_hw_note;
+        } else {
+          var weSt = document.getElementById('led_we_state');
+          weSt.textContent = 'غير مدعوم برمجياً بأمان';
+          weSt.className = 'pill-warn';
+          if(ld.we_hw_note) document.getElementById('led_we_persist').textContent = ld.we_hw_note;
+        }
       }
     }
     var r2 = await fetch('/admin/api/router/creds', {cache:'no-store'});
+    if(seq !== ledsCredsReqSeq || target !== curRouter) return;
     if(r2.ok){
       var cd = await r2.json();
+      if(seq !== ledsCredsReqSeq || target !== curRouter) return;
       if(cd.ok){
-        document.getElementById('cred_adm_user').value = cd.admin_user || 'admin';
-        document.getElementById('cred_vf_user').value = cd.vf_user || 'admin';
-        var vfCnt = (cd.vf_accounts || []).filter(function(a){ return a.enable; }).length;
-        var weCnt = (cd.we_accounts || []).filter(function(a){ return a.enable; }).length;
-        document.getElementById('creds_summary_wrap').innerHTML =
-          'الحسابات المفعّلة حالياً: <b>فودافون (' + vfCnt + ' حساب في DevAuthInfo)</b> • <b>WE (' + weCnt + ' حساب ويب + Telnet Port ' + escHtml((cd.we_telnet&&cd.we_telnet.ts_port)||'23') + ')</b> • ' +
-          'تزامن Watchdog: ' + (cd.vf_pass_set ? '<span class="pill-on">متزامن ✓</span>' : '<span class="pill-warn">غير مضبوط بعد</span>');
+        if(target === 'vf'){
+          document.getElementById('cred_adm_user').value = cd.admin_user || 'admin';
+          document.getElementById('cred_vf_user').value = cd.vf_user || 'admin';
+          var vfCnt = (cd.vf_accounts || []).filter(function(a){ return a.enable; }).length;
+          document.getElementById('creds_summary_wrap').innerHTML =
+            'الحسابات المفعّلة لراوتر فودافون: <b>' + vfCnt + ' حساب في DevAuthInfo</b> • ' +
+            'تزامن Watchdog: ' + (cd.vf_pass_set ? '<span class="pill-on">متزامن ✓</span>' : '<span class="pill-warn">غير مضبوط بعد</span>');
+        } else {
+          var weCnt = (cd.we_accounts || []).filter(function(a){ return a.enable; }).length;
+          document.getElementById('creds_summary_wrap').innerHTML =
+            'الحسابات المفعّلة لراوتر WE: <b>' + weCnt + ' حساب ويب</b> • <b>Telnet Port ' + escHtml((cd.we_telnet&&cd.we_telnet.ts_port)||'23') + '</b>';
+        }
       }
     }
   }catch(e){}
@@ -1801,7 +2007,11 @@ async function saveRouterCreds(scope){
 
 // --- Smart Config Explorer (VF + WE + config.json + 5-Point Dictionary + Expert Mode) ---
 function onDBSourceChange(){
-  var src = document.getElementById('db_source').value;
+  var srcEl = document.getElementById('db_source');
+  if(!getRouterCaps(curRouter).hasPortalCfg && srcEl.value !== 'router'){
+    srcEl.value = 'router';
+  }
+  var src = srcEl.value;
   var isRouter = (src === 'router');
   document.getElementById('db_filter_wrap').style.display = isRouter ? '' : 'none';
   document.getElementById('db_select_wrap').style.display = isRouter ? '' : 'none';
@@ -1844,13 +2054,21 @@ function buildDictBoxHtml(id, tbl, key){
 }
 
 async function loadSmartConfigView(){
-  var src = document.getElementById('db_source').value;
+  var target = curRouter;
+  var caps = getRouterCaps(target);
+  var srcEl = document.getElementById('db_source');
+  if(!caps.hasPortalCfg && srcEl.value !== 'router'){
+    srcEl.value = 'router';
+  }
+  var src = srcEl.value;
+  var seq = ++dbViewReqSeq;
   var wrap = document.getElementById('db_rows_wrap');
   if(src === 'portal_cfg'){
     wrap.innerHTML = '<div style="color:#94a3b8;padding:10px">جارٍ قراءة إعدادات config.json...</div>';
     try{
       var r = await fetch('/admin/api/config/json', {cache:'no-store'});
       var d = await r.json();
+      if(seq !== dbViewReqSeq || target !== curRouter || !getRouterCaps(curRouter).hasPortalCfg) return;
       if(!d.ok){ toast(d.error || 'فشل القراءة', true); return; }
       var trs = (d.items || []).map(function(it, idx){
         var iid = 'pcfg_' + idx;
@@ -1874,21 +2092,28 @@ async function loadSmartConfigView(){
       }).join('');
       wrap.innerHTML = '<div class="opt-card"><div style="font-weight:700;color:#7dd3fc;margin-bottom:8px">مستكشف إعدادات البورتال (config.json)</div>' +
         '<div class="tbl-wrap"><table style="min-width:560px"><thead><tr><th>الإعداد والشرح</th><th>القيمة</th><th>إجراء</th></tr></thead><tbody>' + trs + '</tbody></table></div></div>';
-    }catch(e){ toast('فشل الاتصال', true); }
+    }catch(e){
+      if(seq !== dbViewReqSeq || target !== curRouter) return;
+      toast('فشل الاتصال', true);
+    }
     return;
   }
 
   var tbl = document.getElementById('db_select').value;
-  if(!tbl) return;
+  if(!tbl){ wrap.innerHTML = ''; return; }
   wrap.innerHTML = '<div style="color:#94a3b8;padding:10px">جارٍ قراءة جدول ' + escHtml(tbl) + '...</div>';
   try{
-    var r2 = await fetch('/admin/api/router/db?target=' + encodeURIComponent(curRouter) + '&table=' + encodeURIComponent(tbl), {cache:'no-store'});
+    var r2 = await fetch('/admin/api/router/db?target=' + encodeURIComponent(target) + '&table=' + encodeURIComponent(tbl), {cache:'no-store'});
     var d2 = await r2.json();
+    if(seq !== dbViewReqSeq || target !== curRouter) return;
     if(!d2.ok){ toast(d2.error || 'فشل القراءة', true); return; }
     lastLoadedDBTable = tbl;
     lastLoadedDBRows = d2.rows || [];
     renderDBRows(tbl, lastLoadedDBRows);
-  }catch(e){ toast('فشل الاتصال', true); }
+  }catch(e){
+    if(seq !== dbViewReqSeq || target !== curRouter) return;
+    toast('فشل الاتصال', true);
+  }
 }
 
 function renderDBRows(tbl, rows){
@@ -2024,20 +2249,31 @@ async function backupRouter(target){
   }
 }
 async function loadBackupsList(){
+  var target = curRouter;
+  var seq = ++backupsReqSeq;
+  var prefix = getRouterCaps(target).backupPrefix;
   try{
     var r = await fetch('/admin/api/router/backups', {cache:'no-store'});
+    if(seq !== backupsReqSeq || target !== curRouter) return;
     if(!r.ok) return;
     var d = await r.json();
+    if(seq !== backupsReqSeq || target !== curRouter) return;
     if(!d.ok) return;
-    var list = d.files || [];
+    var list = (d.files || []).filter(function(f){
+      return String(f.name || '').toLowerCase().indexOf(prefix) === 0;
+    });
+    var emptyLabel = (target === 'we')
+      ? 'لا توجد نسخ احتياطية لراوتر WE (F670L) على الفلاشة بعد'
+      : 'لا توجد نسخ احتياطية لراوتر فودافون (H1601P V9) على الفلاشة بعد';
     document.getElementById('tb_backups').innerHTML = list.map(function(f){
       return '<tr><td class="ltr" style="font-weight:700">' + escHtml(f.name) + '</td>' +
         '<td class="ltr">' + (f.size/1024).toFixed(1) + ' KB</td>' +
         '<td><a class="btn b-blue" href="/admin/api/router/backup/download?name=' + encodeURIComponent(f.name) + '">تحميل الملف</a></td></tr>';
-    }).join('') || '<tr><td colspan="3" style="color:#64748b;padding:14px">لا توجد نسخ احتياطية على الفلاشة بعد</td></tr>';
+    }).join('') || '<tr><td colspan="3" style="color:#64748b;padding:14px">' + emptyLabel + '</td></tr>';
   }catch(e){}
 }
 
+applyRouterIsolation(curRouter);
 loadOverview();
 setInterval(function(){
   loadOverview();

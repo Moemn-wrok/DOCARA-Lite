@@ -1,4 +1,4 @@
-# 🚀 DOCARA-Lite (v7.3.1 Public Release)
+# 🚀 DOCARA-Lite (v7.3.2-public Release)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.22%2B%20(Zero%20Deps)-00ADD8.svg)](https://go.dev/)

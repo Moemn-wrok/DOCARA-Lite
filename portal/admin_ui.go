@@ -6,7 +6,7 @@ package main
 
 const adminHTMLHeadAndBody = `<!DOCTYPE html>
 <html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>DOCARA Admin Panel v7.3.1</title>
+<title>DOCARA Admin Panel {{.AppVersion}}</title>
 <style>
 *{box-sizing:border-box}
 body{font-family:'Segoe UI',system-ui,sans-serif;background:#030914;background-image:radial-gradient(circle at 50% 18%,#0a2246 0%,#040d21 52%,#02050d 100%);background-attachment:fixed;color:#e2e8f0;margin:0;padding:14px}
@@ -145,7 +145,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   <div class="hdr-brand">
     {{.LogoSVG}}
     <div>
-      <h1>لوحة تحكم DOCARA-Lite <span id="app_ver">v7.3.1</span> <span id="hdr_clock" class="pill-pri ltr">🕒 --:--:--</span></h1>
+      <h1>لوحة تحكم DOCARA-Lite <span id="app_ver">{{.AppVersion}}</span> <span id="hdr_clock" class="pill-pri ltr">🕒 --:--:--</span></h1>
       <div class="sub">
         آخر حفظ: <span class="ltr" id="saved_at">-</span> •
         SEQ: <b class="ltr" id="mt_seq">0</b> •
@@ -226,7 +226,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 <!-- TAB 3: DUAL-ROUTER CONTROL CENTER v7.0 -->
 <div id="t_routers" class="panel">
   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
-    <h3 style="margin:0;color:#38bdf8">مركز التحكم الشامل في الراوترين — DOCARA v7.3.1</h3>
+    <h3 style="margin:0;color:#38bdf8">مركز التحكم الشامل في الراوترين — DOCARA {{.AppVersion}}</h3>
     <div class="row-btns">
       <span id="vf_auth_badge" class="pill-on">فودافون: تحكم محلي فوري ✓</span>
       <button class="b-gray" onclick="toggleAuthBox()">إعداد تلنت فودافون (لـ watchdog)</button>
@@ -303,13 +303,13 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   <div id="router_summary" class="stats" style="margin-bottom:12px"></div>
 
   <div class="subtabs">
-    <button class="subtab act" onclick="showRSub('ports',this)">بورتات LAN والأجهزة</button>
-    <button class="subtab" onclick="showRSub('wifi',this)">الواي فاي و Wi-Fi 6</button>
-    <button class="subtab" onclick="showRSub('pon',this)">الفايبر PON &amp; VoIP (WE)</button>
-    <button class="subtab" onclick="showRSub('leds_creds',this)">اللمبات 💡 وكلمات المرور 🔐</button>
-    <button class="subtab" onclick="showRSub('wan',this)">PPPoE وخط DSL</button>
-    <button class="subtab" onclick="showRSub('db',this)">مستكشف الكونفيج الذكي</button>
-    <button class="subtab" onclick="showRSub('backup',this)">تصدير الكونفيج للفلاشة</button>
+    <button class="subtab act" data-rsub="ports" onclick="showRSub('ports',this)">بورتات LAN والأجهزة</button>
+    <button class="subtab" data-rsub="wifi" onclick="showRSub('wifi',this)">إعدادات الواي فاي</button>
+    <button class="subtab" data-rsub="pon" onclick="showRSub('pon',this)">الفايبر PON &amp; VoIP (WE)</button>
+    <button class="subtab" data-rsub="leds_creds" onclick="showRSub('leds_creds',this)">اللمبات 💡 وكلمات المرور 🔐</button>
+    <button class="subtab" data-rsub="wan" onclick="showRSub('wan',this)">PPPoE وخط DSL</button>
+    <button class="subtab" data-rsub="db" onclick="showRSub('db',this)">مستكشف الكونفيج الذكي</button>
+    <button class="subtab" data-rsub="backup" onclick="showRSub('backup',this)">تصدير الكونفيج للفلاشة</button>
   </div>
 
   <!-- RSUB 1: PORTS -->
@@ -347,7 +347,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
       <strong style="color:#d8b4fe">مركز بيانات خط الفايبر WE F670L (قراءة حية عند الطلب — صفر حمل في الخلفية)</strong>
       <div class="row-btns">
         <button class="b-blue" onclick="loadPONVoIP()">🔄 تحديث قراءات الليزر والـ PON</button>
-        <button class="b-amber" onclick="togglePONSecrets(this)">👁️ إظهار القيم السرية</button>
+        <button class="b-amber" id="btn_pon_secrets" onclick="togglePONSecrets(this)">👁️ إظهار القيم السرية</button>
         <button class="b-green" onclick="exportPONBackup('txt')">⬇️ تصدير TXT</button>
         <button class="b-purple" onclick="exportPONBackup('json')">⬇️ تصدير JSON</button>
       </div>
@@ -360,20 +360,20 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   <div id="rsub_leds_creds" class="rsub">
     <div class="opt-card">
       <div class="opt-hdr">
-        <h4>💡 حالة لمبات الراوترين (قراءة هاردوير حية)</h4>
+        <h4 id="leds_card_title">💡 حالة لمبات الراوترين (قراءة هاردوير حية)</h4>
         <div class="row-btns">
           <button class="b-blue" onclick="loadLEDsAndCreds()">🔄 تحديث قراءة الهاردوير</button>
         </div>
       </div>
       <div class="led-grid">
-        <div class="led-card">
+        <div class="led-card" id="led_card_vf">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
             <strong>راوتر فودافون (H1601P V9)</strong>
             <span id="led_vf_state" class="pill-off">-</span>
           </div>
           <div class="hint" id="led_vf_persist">قراءة مباشرة من <span class="bidi">/proc/zte/ledkey_m/led</span> — إطفاء/تشغيل اللمبات يتم عبر الزرار الفعلي على جسم الراوتر لأن ملف الدرايفر محمي بصلاحية <span class="bidi">root</span>.</div>
         </div>
-        <div class="led-card">
+        <div class="led-card" id="led_card_we">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
             <strong>راوتر WE (F670L)</strong>
             <span id="led_we_state" class="pill-warn">غير مدعوم برمجياً بأمان</span>
@@ -385,17 +385,17 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 
     <div class="opt-card">
       <div class="opt-hdr">
-        <h4>🔐 إدارة كلمات المرور والحسابات (حماية Anti-Lockout + اختبار دخول حي)</h4>
+        <h4 id="creds_card_title">🔐 إدارة كلمات المرور والحسابات (حماية Anti-Lockout + اختبار دخول حي)</h4>
       </div>
-      <div class="warn-box">
+      <div class="warn-box" id="creds_warn_box">
         <strong>قواعد الأمان المدمجة:</strong> يُمنع إدخال المسافات أو الرموز <span class="bidi">' " \ &#96; ;</span>. عند تعديل حساب فودافون الرئيسي (<span class="bidi">DevAuthInfo Row 0</span>) يتم إجراء <b>اختبار Telnet فوري</b> عبر WE، وإذا أدخلت البيانات القديمة وفشل الاختبار يتم التراجع التلقائي فوراً. عند النجاح تتحدّث ملفات <span class="bidi">routers_auth.json</span> و<span class="bidi">vf_creds.env</span> لـ <span class="bidi">watchdog.sh</span> تلقائياً.
       </div>
       <div id="creds_summary_wrap" class="hint" style="margin-bottom:12px"></div>
 
       <div class="form-grid">
         <!-- Card 1: Vodafone Auth -->
-        <div class="led-card">
-          <h4 style="margin:0 0 8px;color:#38bdf8">1. حساب فودافون (ويب + Telnet • DevAuthInfo)</h4>
+        <div class="led-card" id="cred_card_vf">
+          <h4 style="margin:0 0 8px;color:#38bdf8">حساب فودافون (ويب + Telnet • DevAuthInfo)</h4>
           <label>صف الحساب في DevAuthInfo</label>
           <select id="cred_vf_row" style="direction:ltr">
             <option value="0">Row 0 — IGD.AU1 (Admin الرئيسي — ويب + Telnet)</option>
@@ -415,8 +415,8 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
         </div>
 
         <!-- Card 2: WE Web & Telnet -->
-        <div class="led-card">
-          <h4 style="margin:0 0 8px;color:#d8b4fe">2. حسابات راوتر WE (F670L)</h4>
+        <div class="led-card" id="cred_card_we">
+          <h4 style="margin:0 0 8px;color:#d8b4fe">حسابات راوتر WE (F670L)</h4>
           <div style="font-size:12px;color:#7dd3fc;font-weight:700;margin-bottom:4px">أ) صفحة الويب (DevAuthInfo)</div>
           <label>صف الحساب</label>
           <select id="cred_we_web_row" style="direction:ltr">
@@ -438,8 +438,8 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
         </div>
 
         <!-- Card 3: Portal Admin -->
-        <div class="led-card">
-          <h4 style="margin:0 0 8px;color:#34d399">3. حساب أدمن البورتال (config.json)</h4>
+        <div class="led-card" id="cred_card_portal">
+          <h4 style="margin:0 0 8px;color:#34d399">حساب أدمن البورتال (config.json)</h4>
           <label>اسم مستخدم أدمن البورتال</label><input id="cred_adm_user" style="direction:ltr">
           <label>كلمة مرور أدمن البورتال الجديدة</label>
           <div class="pw-row"><input id="cred_adm_pass" type="password" placeholder="كلمة مرور جديدة" style="direction:ltr"><button type="button" class="pw-btn" onclick="togglePw('cred_adm_pass',this)">👁️</button></div>
@@ -466,8 +466,8 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
       <div>
         <label>مصدر الكونفيج</label>
         <select id="db_source" onchange="onDBSourceChange()">
-          <option value="router">قاعدة بيانات الراوتر المختار (sendcmd DB)</option>
-          <option value="portal_cfg">إعدادات البورتال (config.json)</option>
+          <option id="db_opt_router" value="router">قاعدة بيانات الراوتر المختار (sendcmd DB)</option>
+          <option id="db_opt_portal_cfg" value="portal_cfg">إعدادات البورتال (config.json)</option>
         </select>
       </div>
       <div id="db_filter_wrap"><label>بحث في أسماء الجداول</label><input id="db_filter" placeholder="مثل: WLANBase, LEDCfg, DevAuthInfo, EthPort" oninput="filterDBTables()" style="direction:ltr"></div>
@@ -485,17 +485,17 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 
   <!-- RSUB 7: BACKUPS -->
   <div id="rsub_backup" class="rsub">
-    <div class="ok-box">
+    <div class="ok-box" id="backup_info_box">
       <strong>النسخ الاحتياطي لملفات الكونفيج (<span class="bidi">db_user_cfg.xml</span>):</strong> يحفظ نسخة طبق الأصل ومشفرة من إعدادات راوتر فودافون أو راوتر WE داخل مجلد <span class="bidi">apps/backups/</span> على الفلاشة بتوقيت القاهرة للرجوع إليها في أي وقت.
     </div>
     <div class="row-btns" style="justify-content:flex-start;margin-bottom:14px">
-      <button class="b-blue" onclick="backupRouter('vf')">تصدير كونفيج فودافون (H1601P) للفلاشة الآن</button>
-      <button class="b-purple" onclick="backupRouter('we')">تصدير كونفيج WE (F670L) للفلاشة الآن</button>
+      <button id="btn_backup_vf" class="b-blue" onclick="backupRouter('vf')">تصدير كونفيج فودافون (H1601P) للفلاشة الآن</button>
+      <button id="btn_backup_we" class="b-purple" onclick="backupRouter('we')">تصدير كونفيج WE (F670L) للفلاشة الآن</button>
       <button class="b-gray" onclick="loadBackupsList()">تحديث القائمة</button>
     </div>
     <div class="tbl-wrap">
       <table>
-        <thead><tr><th>اسم النسخة الاحتياطية على الفلاشة</th><th>الحجم</th><th>إجراء</th></tr></thead>
+        <thead><tr><th id="th_backups_name">اسم النسخة الاحتياطية على الفلاشة</th><th>الحجم</th><th>إجراء</th></tr></thead>
         <tbody id="tb_backups"></tbody>
       </table>
     </div>
@@ -851,7 +851,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   </div>
 </div>
 
-<div class="foot">Powered by DOCARA-Lite v7.3.1 • Created by Dr. Ahmed Reda Abdella (GPLv3)</div>
+<div class="foot">Powered by DOCARA-Lite {{.AppVersion}} • Created by Dr. Ahmed Reda Abdella (GPLv3)</div>
 </div>
 
 <!-- USER MODAL (WITH CALENDAR EXPIRY) -->

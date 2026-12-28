@@ -6,6 +6,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -70,10 +71,22 @@ type fwSetupSnap struct {
 	sessions     []fwSessionSnap
 }
 
-func runCmd(bin string, args ...string) (string, error) {
-	cmd := exec.Command(bin, args...)
+func runCmdTimeout(timeout time.Duration, bin string, args ...string) (string, error) {
+	if timeout <= 0 {
+		timeout = 25 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, args...)
 	out, err := cmd.CombinedOutput()
+	if ctx.Err() == context.DeadlineExceeded {
+		return string(out), fmt.Errorf("command %s timed out after %v", bin, timeout)
+	}
 	return string(out), err
+}
+
+func runCmd(bin string, args ...string) (string, error) {
+	return runCmdTimeout(25*time.Second, bin, args...)
 }
 
 func runIPT(args ...string) (string, error) {

@@ -69,6 +69,7 @@ textarea{min-height:95px;font-family:Consolas,monospace;direction:ltr}
 .pw-btn:hover{background:#0f2744;color:#fff}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#065f46;color:#ecfdf5;padding:10px 18px;border-radius:10px;font-weight:700;font-size:13px;display:none;z-index:1200;box-shadow:0 8px 24px rgba(0,0,0,.55);border:1px solid rgba(52,211,153,.45);max-width:92vw;text-align:center}
 .toast.err{background:#991b1b;border-color:rgba(252,165,165,.45)}
+.toast.warn{background:#92400e;color:#fef3c7;border-color:rgba(251,191,36,.55)}
 .modal{position:fixed;inset:0;background:rgba(2,6,23,.82);display:none;justify-content:center;align-items:center;padding:14px;z-index:900}
 .modal.open{display:flex}
 .mbox{background:#0e1d36;border:1px solid #00d2ff;border-radius:14px;padding:18px;width:100%;max-width:490px;max-height:92vh;overflow-y:auto;box-shadow:0 18px 45px rgba(0,0,0,.6)}
@@ -820,6 +821,18 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   </div>
 
   <div class="sec-box">
+    <h3 style="margin:0 0 6px;color:#fbbf24">🔄 إعادة تشغيل الراوترين (Smart Reboot Control)</h3>
+    <div class="hint" style="margin-bottom:10px">
+      يحفظ البورتال تلقائياً جميع أرصدة واستهلاك المشتركين وقواعد البيانات قبل التنفيذ. عند اختيار <b>الراوترين معاً</b>، يتم تأكيد إعادة تشغيل راوتر <b>WE</b> أولاً ثم جدولة إعادة تشغيل <b>فودافون</b> بتسلسل آمن يمنع فقدان الأمر.
+    </div>
+    <div class="row-btns" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">
+      <button type="button" class="b-amber" onclick="smartReboot('vf')">🔄 إعادة تشغيل فودافون فقط (H1601P)</button>
+      <button type="button" class="b-blue" onclick="smartReboot('we')">🔄 إعادة تشغيل WE فقط (F670L)</button>
+      <button type="button" class="b-red" onclick="smartReboot('both')">🔁 إعادة تشغيل الراوترين معاً (WE ➔ فودافون)</button>
+    </div>
+  </div>
+
+  <div class="sec-box">
     <h3 style="margin:0 0 6px;color:#38bdf8">تصدير نسخة نظيفة من config.json للنشر العام</h3>
     <div class="clean-box">
       <p class="hint" style="margin-top:0;color:#cbd5e1">
@@ -933,6 +946,16 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
     <div id="ota_modal_msg" class="ok-box" style="text-align:right;margin-top:10px">جاري حفظ الأرصدة والإعدادات...</div>
     <div id="ota_modal_timer" class="hint ltr">Elapsed: 0s</div>
     <button type="button" class="b-gray" id="ota_modal_close" style="display:none;margin-top:8px" onclick="closeOTAOverlay()">إغلاق</button>
+  </div>
+</div>
+
+<div id="rebootmodal" style="display:none;position:fixed;inset:0;background:rgba(2,6,23,.84);z-index:1300;align-items:center;justify-content:center;padding:16px">
+  <div class="mbox" style="text-align:center;max-width:460px;width:100%">
+    <div class="ota-spin" id="rb_modal_spin"></div>
+    <h3 id="rb_modal_title">🔄 جاري إعادة التشغيل الآمن...</h3>
+    <div id="rb_modal_msg" class="ok-box" style="text-align:right;margin-top:10px">جاري حفظ الأرصدة وتأكيد الإعدادات...</div>
+    <div id="rb_modal_timer" class="hint ltr" style="margin-top:8px">Elapsed: 0s</div>
+    <button type="button" class="b-gray" id="rb_modal_close" style="display:none;margin-top:10px" onclick="document.getElementById('rebootmodal').style.display='none'">إغلاق</button>
   </div>
 </div>
 

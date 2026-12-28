@@ -1579,6 +1579,7 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 			tables = append(tables, f[1])
 		}
 	}
+	res["wan_full"] = p.collectLocalVFWANFull()
 	sort.Strings(tables)
 	res["tables"] = tables
 	return res

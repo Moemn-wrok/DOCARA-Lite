@@ -717,7 +717,7 @@ func main() {
 		dryRun:         *dryRun,
 		vaultURL:       resolvedVault,
 		vaultToken:     cfg.VaultToken,
-		vaultClient:    newLANHTTPClient(25 * time.Second),
+		vaultClient:    newLANHTTPClient(65 * time.Second),
 		probeClient:    newLANHTTPClient(4500 * time.Millisecond),
 		otaClient:      newLANHTTPClient(120 * time.Second),
 		saveCh:         make(chan struct{}, 1),
@@ -892,6 +892,9 @@ func main() {
 	mux.HandleFunc("/admin/api/router/pon_voip", p.handleAdminRouterPONVoIP)
 	mux.HandleFunc("/admin/api/router/leds", p.handleAdminRouterLEDs)
 	mux.HandleFunc("/admin/api/router/creds", p.handleAdminRouterCreds)
+mux.HandleFunc("/admin/api/router/reboot", p.handleAdminRouterReboot)
+mux.HandleFunc("/admin/api/router/wan_apply", p.handleAdminRouterWANApply)
+mux.HandleFunc("/admin/api/router/wan_cache", p.handleAdminRouterWANCache)
 
 	// OTA System Upgrade & Rollback API (v7.1)
 	mux.HandleFunc("/admin/api/ota/status", p.handleAdminOTAStatus)

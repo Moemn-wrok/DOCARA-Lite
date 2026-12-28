@@ -286,6 +286,8 @@ func main() {
 	mux.HandleFunc("/router/leds", v.ctrl.handleLEDs)
 	mux.HandleFunc("/router/creds", v.ctrl.handleCreds)
 	mux.HandleFunc("/router/test_vf", v.ctrl.handleTestVF)
+mux.HandleFunc("/router/reboot", v.ctrl.handleReboot)
+mux.HandleFunc("/router/wan_cache", v.ctrl.handleWANCache)
 
 	// OTA System Upgrade & Rollback API (v7.1 — Zero-RAM Streaming)
 	mux.HandleFunc("/ota/status", v.handleOTAStatus)

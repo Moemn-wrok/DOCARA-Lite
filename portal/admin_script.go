@@ -259,10 +259,11 @@ function copyField(id){
 function toast(msg, isErr){
   var t = document.getElementById('toast');
   t.textContent = msg;
-  t.className = 'toast' + (isErr ? ' err' : '');
+  var cls = isErr === 'warn' ? ' warn' : (isErr ? ' err' : '');
+  t.className = 'toast' + cls;
   t.style.display = 'block';
   clearTimeout(window._toastT);
-  window._toastT = setTimeout(function(){ t.style.display = 'none'; }, 4200);
+  window._toastT = setTimeout(function(){ t.style.display = 'none'; }, isErr === 'warn' ? 6800 : 4200);
 }
 
 function showTab(id, btn){
@@ -314,7 +315,7 @@ async function apiPost(url, payload, opts){
     var d = await r.json();
     if(!r.ok || d.ok === false){ toast(d.error || 'حدث خطأ', true); return null; }
     var okMsg = (typeof d.ok === 'string' && d.ok) ? d.ok : (d.message || d.detail || '');
-    if(okMsg) toast(okMsg, false);
+    if(okMsg) toast(okMsg, (d.pending_reboot || okMsg.indexOf('⚠️') === 0) ? 'warn' : false);
     if(!(opts && opts.skipOverview)) loadOverview(true);
     return d;
   }catch(e){ toast('فشل الاتصال بالراوتر', true); return null; }
@@ -1317,7 +1318,7 @@ async function loadRouterStatus(target){
     document.getElementById('r_ssids_wrap').innerHTML = ssids.map(function(ss){
       var pwPlaceholder = ss.pass_masked ? 'مخفية من الراوتر — اكتبها هنا للحفظ أو التغيير' : 'أدخل كلمة مرور الواي فاي';
       var cacheBtn = ss.pass_masked
-        ? '<button type="button" class="b-gray" onclick="cacheSSIDPass(' + ss.row + ',' + ss.psk_row + ')" title="يحفظ كلمة المرور الحالية للعرض بـ 👁️ دون تعديل الراوتر">حفظ للعرض فقط</button>'
+        ? '<button type="button" class="b-gray" onclick="cacheSSIDPass(' + ss.row + ',' + ss.psk_row + ')" title="يحفظ كلمة المرور الحالية للعرض بـ 👁️ والتطبيق الفوري لتغيير اسم شبكة WE 2.4GHz دون تعديل الراوتر">حفظ للعرض فقط</button>'
         : '';
       var pwHint = ss.pass_masked
         ? 'سياسة أمان ZTE تخفي كلمة المرور القديمة بـ *** عند القراءة الأولية؛ بمجرد حفظها أو تعديلها من هنا ستظهر دائماً بضغطة زر 👁️ إظهار.'
@@ -1402,7 +1403,9 @@ async function loadRouterStatus(target){
     // 6) PPPoE & DSL (strictly isolated by router capability)
     var wh = '';
     if(caps.hasWAN){
-      if(d.pppoe){
+      if(d.wan_full){
+        wh += renderVFWANFull(d.wan_full);
+      } else if(d.pppoe){
         var pp = d.pppoe;
         wh += '<div class="opt-card">' +
           '<div class="opt-hdr"><h4>إعدادات اتصال الإنترنت (PPPoE • ' + escHtml(pp.name || pp.view_name) + ')</h4>' +
@@ -2161,7 +2164,8 @@ async function togglePort(row, ifname, enable){
 async function applyBatch(updates, label, forceExpert){
   if(!confirm('تأكيد تطبيق ' + label + ' على راوتر ' + curRouter.toUpperCase() + ' وحفظ الإعدادات؟')) return;
   if(forceExpert && !confirm('تأكيد مزدوج (وضع الخبير): هل أنت متأكد 100% من تعديل هذا الإعداد الحرج؟')) return;
-  toast('جارٍ التطبيق والحفظ...', false);
+  var isWlan = (updates || []).some(function(u){ return /^(WLANCfg|WLANPSK|WLANBase|WLANSetting)$/i.test(String(u.table || '')); });
+  toast(isWlan ? 'جارٍ التطبيق الفوري وحفظ إعدادات الواي فاي (قد يستغرق بضع ثوانٍ)...' : 'جارٍ التطبيق والحفظ...', false);
   var ok = await apiPost('/admin/api/router/apply', {target:curRouter, action:'db_batch', updates:updates, save:true, force_expert:!!forceExpert}, {skipOverview: true});
   if(ok){
     await loadRouterStatus(curRouter);
@@ -2212,12 +2216,230 @@ async function cacheSSIDPass(row, pskRow){
   var ok = await apiPost('/admin/api/router/psk_cache', {target:curRouter, psk_row:pskRow, pass:pw});
   if(ok) loadRouterStatus(curRouter);
 }
+function renderVFWANFull(wf){
+  window._lastVFWAN = wf;
+  var html = '';
+  var conns = wf.connections || [];
+  if(conns.length){
+    html += conns.map(function(c, idx){
+      var medLabel = c.medium === 'dsl' ? 'DSL (خط أرضي)' : (c.medium === '3g' ? '3G/USB' : 'Ethernet WAN');
+      var stPill = c.live_status === 'Connected'
+        ? '<span class="pill-on ltr">● Connected' + (c.live_ip ? ' • ' + escHtml(c.live_ip) : '') + '</span>'
+        : '<span class="pill-warn ltr">' + escHtml(c.live_status || (c.enable ? 'Enabled' : 'Disabled')) + '</span>';
+      var liveStrip = c.live_ip
+        ? '<div class="hint ltr" style="margin:0 0 10px;padding:7px 10px;background:rgba(15,23,42,.55);border-radius:8px">' +
+            'IF: <b>' + escHtml(c.live_ifname || '-') + '</b> • IP: <b>' + escHtml(c.live_ip) + '</b> • GW: <b>' + escHtml(c.live_gw || '-') + '</b> • DNS: <b>' + escHtml(c.live_dns1 || '-') + (c.live_dns2 ? ', ' + escHtml(c.live_dns2) : '') + '</b> • MTU: <b>' + escHtml(c.live_mtu || c.mtu) + '</b>' +
+          '</div>'
+        : '';
+      var uPh = c.user_masked ? 'مخفي بـ *** من فودافون — اكتب اليوزر الجديد أو للحفظ' : 'مثال: 78269344@tedata.net.eg';
+      var pPh = c.pass_masked ? 'مخفية بـ *** — اتركها فارغة للإبقاء عليها' : 'أدخل كلمة مرور الخط';
+      var cacheBtn = (c.user_masked || c.pass_masked)
+        ? '<button type="button" class="b-gray" onclick="cacheWANCreds(' + idx + ')" title="يحفظ اليوزر والباسورد للعرض في اللوحة دون تعديل الراوتر">حفظ للعرض فقط</button>'
+        : '';
+      return '<div class="opt-card">' +
+        '<div class="opt-hdr">' +
+          '<h4>🌐 اتصال WAN: <span class="ltr">' + escHtml(c.wanc_name || c.wanc_view) + '</span> <span class="pill-pri ltr">' + medLabel + ' • ' + escHtml(c.ppp_view) + '</span> ' + stPill + '</h4>' +
+          '<div class="row-btns">' +
+            cacheBtn +
+            '<button type="button" class="b-blue" onclick="reconnectWANConn(\'' + escJs(c.ppp_view) + '\')">🔄 إعادة ربط PPPoE</button>' +
+            '<button type="button" class="b-green" onclick="applyWANConn(' + idx + ')">تطبيق وحفظ فوري (بدون قيود)</button>' +
+          '</div>' +
+        '</div>' +
+        liveStrip +
+        '<div class="form-grid">' +
+          '<div><label>اسم الاتصال (Connection Name)</label><input id="wan_name_' + idx + '" value="' + escHtml(c.wanc_name) + '" style="direction:ltr"></div>' +
+          '<div><label>حجم الحزمة (MTU / MRU)</label><input id="wan_mtu_' + idx + '" type="number" min="1280" max="1500" value="' + escHtml(c.mtu || '1492') + '" style="direction:ltr"></div>' +
+          '<div><label>اسم المستخدم (PPPoE Username — بدون قيود فودافون)</label>' +
+            '<div class="pw-row">' +
+              '<input id="wan_u_' + idx + '" value="' + escHtml(c.username || '') + '" placeholder="' + uPh + '" style="direction:ltr">' +
+              '<button type="button" class="pw-btn" onclick="copyText(document.getElementById(\'wan_u_' + idx + '\').value,\'اسم المستخدم\')">📋</button>' +
+            '</div>' +
+            '<span class="set-desc">يقبل أي شركة (WE / Orange / Etisalat / Vodafone) بدون رسالة رفض الراوتر. اتركه فارغاً للإبقاء على الحالي.</span></div>' +
+          '<div><label>كلمة المرور (PPPoE Password)</label>' +
+            '<div class="pw-row">' +
+              '<input id="wan_p_' + idx + '" type="password" value="' + escHtml(c.password || '') + '" placeholder="' + pPh + '" style="direction:ltr">' +
+              '<button type="button" class="pw-btn" onclick="togglePw(\'wan_p_' + idx + '\',this)">👁️</button>' +
+              '<button type="button" class="pw-btn" onclick="copyText(document.getElementById(\'wan_p_' + idx + '\').value,\'كلمة المرور\')">📋</button>' +
+            '</div>' +
+            '<span class="set-desc">اتركها فارغة أو دون تعديل للإبقاء على كلمة مرور الاشتراك الحالية.</span></div>' +
+          '<div><label>إصدار البروتوكول (IP Version)</label><select id="wan_ipv_' + idx + '" style="direction:ltr">' +
+            '<option value="ipv4" ' + (c.ip_version==='ipv4'?'selected':'') + '>IPv4</option>' +
+            '<option value="ipv6" ' + (c.ip_version==='ipv6'?'selected':'') + '>IPv6</option>' +
+            '<option value="ipv4v6" ' + (c.ip_version==='ipv4v6'?'selected':'') + '>IPv4/IPv6</option>' +
+          '</select></div>' +
+          '<div><label>VLAN ID (عند التفعيل: 1–4094)</label><input id="wan_vid_' + idx + '" type="number" min="0" max="4094" value="' + (c.vlan_id || 0) + '" style="direction:ltr"></div>' +
+          '<div><label>أولوية VLAN (802.1p: 0–7)</label><input id="wan_vpr_' + idx + '" type="number" min="0" max="7" value="' + (c.vlan_prio || 0) + '" style="direction:ltr"></div>' +
+        '</div>' +
+        '<div style="margin:8px 0 6px;font-weight:700;color:#7dd3fc;font-size:12.5px">قائمة الخدمات (Service List — تحكم كامل بدون قفل TR069):</div>' +
+        '<div class="toggles-grid">' +
+          '<div class="tog-item"><label><input type="checkbox" id="wan_s_int_' + idx + '" ' + (c.serv_internet?'checked':'') + '> INTERNET</label></div>' +
+          '<div class="tog-item"><label><input type="checkbox" id="wan_s_tr_' + idx + '" ' + (c.serv_tr069?'checked':'') + '> TR069 (إدارة الشركة)</label></div>' +
+          '<div class="tog-item"><label><input type="checkbox" id="wan_s_ip_' + idx + '" ' + (c.serv_iptv?'checked':'') + '> IPTV</label></div>' +
+          '<div class="tog-item"><label><input type="checkbox" id="wan_s_vp_' + idx + '" ' + (c.serv_voip?'checked':'') + '> VOIP</label></div>' +
+        '</div>' +
+        '<div class="toggles-grid" style="margin-top:8px">' +
+          '<div class="tog-item"><label><input type="checkbox" id="wan_en_' + idx + '" ' + (c.enable?'checked':'') + '> تفعيل الاتصال (Enable)</label></div>' +
+          '<div class="tog-item"><label><input type="checkbox" id="wan_nat_' + idx + '" ' + (c.is_nat?'checked':'') + '> تفعيل NAT</label></div>' +
+          '<div class="tog-item"><label><input type="checkbox" id="wan_ven_' + idx + '" ' + (c.vlan_enable?'checked':'') + '> تفعيل VLAN</label></div>' +
+          '<div class="tog-item"><label><input type="checkbox" id="wan_rec_' + idx + '" checked> إعادة ربط PPPoE فورياً بعد الحفظ</label></div>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+  } else {
+    html += '<div class="hint">لا توجد اتصالات WANCPPP مسجلة حالياً على راوتر فودافون.</div>';
+  }
+  if(wf.tr069){
+    var tr = wf.tr069;
+    html += '<div class="opt-card">' +
+      '<div class="opt-hdr">' +
+        '<h4>🛡️ حالة TR-069 العامة (MgtServer) ' + (tr.enabled ? '<span class="pill-warn">مفعّل</span>' : '<span class="pill-on">معطّل بأمان ✓</span>') + '</h4>' +
+        '<button type="button" class="' + (tr.enabled ? 'b-red' : 'b-gray') + '" onclick="toggleGlobalTR069(' + (!tr.enabled) + ')">' + (tr.enabled ? 'تعطيل TR-069 العام' : 'تفعيل TR-069 العام') + '</button>' +
+      '</div>' +
+      '<div class="hint ltr" style="margin:0">ACS URL: ' + escHtml(tr.url || '-') + ' • PeriodicInform: ' + (tr.periodic_inform ? 'ON' : 'OFF') + '</div>' +
+    '</div>';
+  }
+  var atms = wf.atm_links || [];
+  if(atms.length){
+    html += atms.map(function(a){
+      return '<div class="opt-card">' +
+        '<div class="opt-hdr"><h4>📞 إعدادات ATM (ADSL • ' + escHtml(a.view) + ')</h4>' +
+        '<button type="button" class="b-green" onclick="applyATMLink(' + a.row + ')">حفظ ATM (VPI/VCI)</button></div>' +
+        '<div class="form-grid">' +
+          '<div><label>VPI/VCI (مثال: 0/35)</label><input id="atm_dest_' + a.row + '" value="' + escHtml(a.dest) + '" style="direction:ltr"></div>' +
+          '<div><label>Encapsulation</label><select id="atm_enc_' + a.row + '" style="direction:ltr"><option value="1" ' + (a.encap==='1'?'selected':'') + '>LLC</option><option value="0" ' + (a.encap==='0'?'selected':'') + '>VC-MUX</option></select></div>' +
+          '<div><label>QoS Class</label><input id="atm_qos_' + a.row + '" value="' + escHtml(a.qos) + '" style="direction:ltr"></div>' +
+        '</div>' +
+        '<div class="tog-item"><label><input type="checkbox" id="atm_en_' + a.row + '" ' + (a.enable?'checked':'') + '> تفعيل رابط ATM</label></div>' +
+      '</div>';
+    }).join('');
+  }
+  html += '<div class="hint" style="margin:6px 0 10px">💡 أي تعديل من هنا يُكتب مباشرة في ذاكرة وفلاش ZTE ويظهر لحظياً في صفحة الراوتر (10.0.0.1) بدون قيود فودافون. لو أردت إنشاء اتصال DSL جديد من الصفر لأول مرة، أنشئه في صفحة الراوتر بالاسم الافتراضي <span class="ltr">internet@vodafone.com</span> ثم افتح هنا لتعديل اليوزر وإلغاء <span class="ltr">TR069</span> فوراً.</div>';
+  return html;
+}
+async function applyWANConn(idx){
+  var wf = window._lastVFWAN;
+  if(!wf || !wf.connections || !wf.connections[idx]) return;
+  var c = wf.connections[idx];
+  var name = document.getElementById('wan_name_' + idx).value.trim();
+  var mtu = parseInt(document.getElementById('wan_mtu_' + idx).value, 10) || 1492;
+  var u = document.getElementById('wan_u_' + idx).value.trim();
+  var pw = document.getElementById('wan_p_' + idx).value;
+  var ipv = document.getElementById('wan_ipv_' + idx).value;
+  var ven = document.getElementById('wan_ven_' + idx).checked;
+  var vid = parseInt(document.getElementById('wan_vid_' + idx).value, 10) || 0;
+  var vpr = parseInt(document.getElementById('wan_vpr_' + idx).value, 10) || 0;
+  var sInt = document.getElementById('wan_s_int_' + idx).checked;
+  var sTr = document.getElementById('wan_s_tr_' + idx).checked;
+  var sIp = document.getElementById('wan_s_ip_' + idx).checked;
+  var sVp = document.getElementById('wan_s_vp_' + idx).checked;
+  var en = document.getElementById('wan_en_' + idx).checked;
+  var nat = document.getElementById('wan_nat_' + idx).checked;
+  var rec = document.getElementById('wan_rec_' + idx).checked;
+  if(!sInt && !sTr && !sIp && !sVp){ toast('اختر خدمة واحدة على الأقل في Service List', true); return; }
+  if(!confirm('تأكيد حفظ وتطبيق إعدادات اتصال WAN (' + name + ') على فودافون؟')) return;
+  toast('جارٍ حفظ وتطبيق إعدادات WAN على فودافون...', false);
+  var ok = await apiPost('/admin/api/router/wan_apply', {
+    mode:'update_ppp', wanc_row:c.wanc_row, ppp_row:c.ppp_row, ppp_view:c.ppp_view,
+    ip_row:c.ip_row, eth_row:c.eth_row, eth_view:c.eth_view, vlan_row:c.vlan_row,
+    wanc_name:name, enable:en, username:u, password:pw, mtu:mtu, ip_version:ipv,
+    is_nat:nat, serv_internet:sInt, serv_tr069:sTr, serv_voip:sVp, serv_iptv:sIp,
+    vlan_enable:ven, vlan_id:vid, vlan_prio:vpr, reconnect:rec
+  }, {skipOverview: true});
+  if(ok) setTimeout(function(){ loadRouterStatus(curRouter); }, rec ? 2500 : 600);
+}
+async function cacheWANCreds(idx){
+  var wf = window._lastVFWAN;
+  if(!wf || !wf.connections || !wf.connections[idx]) return;
+  var c = wf.connections[idx];
+  var u = document.getElementById('wan_u_' + idx).value.trim();
+  var pw = document.getElementById('wan_p_' + idx).value;
+  if((!u || u.indexOf('***') !== -1) && (!pw || pw.indexOf('***') !== -1)){
+    toast('اكتب اسم المستخدم أو كلمة المرور في الخانة أولاً ثم اضغط حفظ للعرض', true); return;
+  }
+  var ok = await apiPost('/admin/api/router/wan_cache', {ppp_row:c.ppp_row, username:u, password:pw}, {skipOverview: true});
+  if(ok) loadRouterStatus(curRouter);
+}
+async function reconnectWANConn(pppView){
+  if(!confirm('إعادة ربط اتصال PPPoE (' + pppView + ') الآن؟ سينقطع الإنترنت ~10 ثوانٍ فقط.')) return;
+  toast('جارٍ إعادة ربط PPPoE...', false);
+  var ok = await apiPost('/admin/api/router/wan_apply', {mode:'reconnect_ppp', ppp_view:pppView}, {skipOverview: true});
+  if(ok) setTimeout(function(){ loadRouterStatus(curRouter); }, 4000);
+}
+async function toggleGlobalTR069(enable){
+  if(!confirm('تأكيد ' + (enable ? 'تفعيل' : 'تعطيل') + ' خدمة TR-069 العامة (MgtServer) على فودافون؟')) return;
+  var ok = await apiPost('/admin/api/router/wan_apply', {mode:'toggle_tr069', tr069_enable:!!enable}, {skipOverview: true});
+  if(ok) loadRouterStatus(curRouter);
+}
+async function applyATMLink(row){
+  var dest = document.getElementById('atm_dest_' + row).value.trim();
+  var enc = document.getElementById('atm_enc_' + row).value;
+  var qos = document.getElementById('atm_qos_' + row).value.trim();
+  var en = document.getElementById('atm_en_' + row).checked;
+  if(!confirm('تأكيد حفظ إعدادات ATM (' + dest + ')؟')) return;
+  var ok = await apiPost('/admin/api/router/wan_apply', {mode:'update_atm', atm_row:row, atm_dest:dest, atm_encap:enc, atm_qos:qos, atm_enable:en}, {skipOverview: true});
+  if(ok) loadRouterStatus(curRouter);
+}
+async function smartReboot(target){
+  var labels = {vf:'راوتر فودافون فقط (H1601P)', we:'راوتر WE فقط (F670L)', both:'الراوترين معاً (WE ثم فودافون)'};
+  if(!confirm('تأكيد إعادة تشغيل ' + (labels[target] || target) + '؟ سيتم حفظ جميع أرصدة المشتركين تلقائياً قبل التنفيذ.')) return;
+  if(target === 'both' && !confirm('تأكيد نهائي: سيُعاد تشغيل راوتر WE وراوتر فودافون معاً وسينقطع الإنترنت والشبكة لمدة دقيقة تقريباً. متابعة؟')) return;
+  if(target === 'we'){
+    toast('جارٍ حفظ الأرصدة وإرسال أمر إعادة تشغيل راوتر WE...', false);
+    await apiPost('/admin/api/router/reboot', {target:'we'}, {skipOverview: true});
+    return;
+  }
+  var modal = document.getElementById('rebootmodal');
+  var msgEl = document.getElementById('rb_modal_msg');
+  var timEl = document.getElementById('rb_modal_timer');
+  var clsBtn = document.getElementById('rb_modal_close');
+  var spin = document.getElementById('rb_modal_spin');
+  document.getElementById('rb_modal_title').textContent = target === 'both' ? '🔁 جاري إعادة تشغيل الراوترين معاً...' : '🔄 جاري إعادة تشغيل راوتر فودافون...';
+  msgEl.textContent = 'جاري حفظ الأرصدة وتأكيد أمر إعادة التشغيل...';
+  clsBtn.style.display = 'none';
+  spin.style.display = '';
+  modal.style.display = 'flex';
+  var startTs = Date.now();
+  var ok = await apiPost('/admin/api/router/reboot', {target:target}, {skipOverview: true});
+  if(!ok){
+    spin.style.display = 'none';
+    msgEl.textContent = '❌ تعذر تنفيذ إعادة التشغيل — لم يتم إطفاء الراوتر.';
+    clsBtn.style.display = 'inline-block';
+    return;
+  }
+  msgEl.textContent = (ok.ok || 'تم إرسال أمر إعادة التشغيل') + ' — في انتظار عودة البورتال تلقائياً...';
+  var rbPollInFlight = false;
+  var rbPoll = setInterval(async function(){
+    var sec = Math.floor((Date.now() - startTs) / 1000);
+    timEl.textContent = 'Elapsed: ' + sec + 's';
+    if(sec < 14) return;
+    if(sec > 180){
+      clearInterval(rbPoll);
+      spin.style.display = 'none';
+      msgEl.textContent = '⚠️ انتهت مهلة الانتظار — تأكد من اتصال الواي فاي وأعد تحديث الصفحة.';
+      clsBtn.style.display = 'inline-block';
+      return;
+    }
+    if(rbPollInFlight) return;
+    rbPollInFlight = true;
+    try{
+      var r = await fetch('/admin/api/overview', {cache:'no-store'});
+      if(r.ok || r.status === 401){
+        clearInterval(rbPoll);
+        msgEl.textContent = '✅ عاد الراوتر للعمل بنجاح! جاري تحديث اللوحة...';
+        setTimeout(function(){ window.location.reload(); }, 1000);
+      }
+    }catch(e){} finally { rbPollInFlight = false; }
+  }, 2500);
+}
 function applyPPPoE(row){
+  var uVal = document.getElementById('pp_u').value.trim();
   var upds = [
     {table:'PPPIF', row:row, key:'Enable', val:document.getElementById('pp_en').checked ? '1' : '0'},
-    {table:'PPPIF', row:row, key:'Username', val:document.getElementById('pp_u').value.trim()},
     {table:'PPPIF', row:row, key:'MaxMRUSize', val:document.getElementById('pp_mru').value.trim()}
   ];
+  if(uVal && uVal.indexOf('***') === -1){
+    upds.push({table:'PPPIF', row:row, key:'Username', val:uVal});
+  }
   var pw = document.getElementById('pp_p').value;
   if(pw && pw.indexOf('***') === -1){
     upds.push({table:'PPPIF', row:row, key:'Password', val:pw});

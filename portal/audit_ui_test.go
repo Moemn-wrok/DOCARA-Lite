@@ -62,7 +62,7 @@ func TestAdminTemplates_DynamicVersionAndNoStaleLabels(t *testing.T) {
 			t.Fatalf("/admin/login missing %q", want)
 		}
 	}
-	for _, forbid := range []string{"v7.3.1", "الواي فاي و Wi-Fi 6", "{{"} {
+	for _, forbid := range []string{"v7.3.1", "v7.3.3", "الواي فاي و Wi-Fi 6", "{{"} {
 		if strings.Contains(loginHTML, forbid) {
 			t.Fatalf("/admin/login must not contain %q", forbid)
 		}
@@ -87,7 +87,7 @@ func TestAdminTemplates_DynamicVersionAndNoStaleLabels(t *testing.T) {
 			t.Fatalf("/admin missing %q", want)
 		}
 	}
-	for _, forbid := range []string{"v7.3.1", "الواي فاي و Wi-Fi 6", "{{"} {
+	for _, forbid := range []string{"v7.3.1", "v7.3.3", "الواي فاي و Wi-Fi 6", "{{"} {
 		if strings.Contains(adminHTML, forbid) {
 			t.Fatalf("/admin must not contain %q", forbid)
 		}
@@ -101,6 +101,10 @@ func TestAdminUI_RouterIsolationStructureAndGuards(t *testing.T) {
 		"10.0.0.1 • Wi-Fi 6 (MT7916 • 160MHz) • Portal",
 		"10.0.0.2 • GPON ONT (Wi-Fi 5 • 80MHz) + Vault",
 		`data-rsub="ports"`,
+		`data-rsub="interfaces"`,
+		`id="r_hw_panel"`,
+		`id="r_ifaces_banner"`,
+		`id="ifcfgmodal"`,
 		`data-rsub="wifi"`,
 		`data-rsub="pon"`,
 		`data-rsub="leds_creds"`,
@@ -144,6 +148,7 @@ func TestAdminUI_RouterIsolationStructureAndGuards(t *testing.T) {
 		"function openIfaceModal(ifname){",
 		"function fmtDurationAr(sec){",
 		"if(silent && routerStatusInFlight) return;",
+		"async function applySeqMACs(){",
 	} {
 		if !strings.Contains(adminJSBlock, want) {
 			t.Fatalf("adminJSBlock missing %q", want)

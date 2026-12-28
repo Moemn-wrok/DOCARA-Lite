@@ -228,7 +228,7 @@ type Portal struct {
 }
 
 const (
-	appVersion    = "v7.3.3-public"
+	appVersion    = "v7.4.0-public"
 	mbBytes       = 1000 * 1000
 	gbBytes       = 1000 * 1000 * 1000
 	soOriginalDst = 80

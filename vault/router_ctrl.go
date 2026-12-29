@@ -170,28 +170,30 @@ type DBRow struct {
 }
 
 type RouterStatusPayload struct {
-	OK           bool              `json:"ok"`
-	Target       string            `json:"target"`
-	Model        string            `json:"model"`
-	IP           string            `json:"ip"`
-	MAC          string            `json:"mac"`
-	Uptime       string            `json:"uptime"`
-	FreeRAMMB    uint64            `json:"free_ram_mb"`
-	SystemTime   string            `json:"system_time"`
-	VFAuthSet    bool              `json:"vf_auth_set"`
-	LEDOn        *bool             `json:"led_on,omitempty"`
-	LEDPersist   bool              `json:"led_persist_off"`
-	Error        string            `json:"error,omitempty"`
-	Ports        []RouterPortInfo  `json:"ports"`
-	Radios       []RouterRadioInfo `json:"radios"`
-	SSIDs        []RouterSSIDInfo  `json:"ssids"`
-	DualBandSync *bool             `json:"dual_band_sync,omitempty"`
-	Clients      []WiFiClientInfo  `json:"clients"`
-	PPPoE        *RouterPPPoEInfo  `json:"pppoe,omitempty"`
-	DSL          *RouterDSLInfo    `json:"dsl,omitempty"`
-	Tables       []string          `json:"tables"`
-	HW           *HardwareMetrics  `json:"hw,omitempty"`
-	Interfaces   []InterfaceInfo   `json:"interfaces,omitempty"`
+	OK                bool              `json:"ok"`
+	Target            string            `json:"target"`
+	Model             string            `json:"model"`
+	IP                string            `json:"ip"`
+	MAC               string            `json:"mac"`
+	Uptime            string            `json:"uptime"`
+	FreeRAMMB         uint64            `json:"free_ram_mb"`
+	SystemTime        string            `json:"system_time"`
+	VFAuthSet         bool              `json:"vf_auth_set"`
+	LEDOn             *bool             `json:"led_on,omitempty"`
+	LEDPersist        bool              `json:"led_persist_off"`
+	Error             string            `json:"error,omitempty"`
+	Ports             []RouterPortInfo  `json:"ports"`
+	Radios            []RouterRadioInfo `json:"radios"`
+	SSIDs             []RouterSSIDInfo  `json:"ssids"`
+	DualBandSync      *bool             `json:"dual_band_sync,omitempty"`
+	BandSteerEnable   *bool             `json:"band_steer_enable,omitempty"`
+	BandSteerMismatch bool              `json:"band_steer_mismatch,omitempty"`
+	Clients           []WiFiClientInfo  `json:"clients"`
+	PPPoE             *RouterPPPoEInfo  `json:"pppoe,omitempty"`
+	DSL               *RouterDSLInfo    `json:"dsl,omitempty"`
+	Tables            []string          `json:"tables"`
+	HW                *HardwareMetrics  `json:"hw,omitempty"`
+	Interfaces        []InterfaceInfo   `json:"interfaces,omitempty"`
 }
 
 type RouterController struct {
@@ -1237,6 +1239,8 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 `)
 	if target == "we" { // we-ssidinfo
 		script += "\necho \"@@SEC:WSSID@@\"; wlandiagcli show ssidinfo 2>/dev/null"
+	} else if target == "vf" {
+		script += "\necho \"@@SEC:MAPM@@\"; sendcmd 1 DB p MultiAPMaster\necho \"@@SEC:WSSID@@\"; wlandiagcli show ssidinfo"
 	}
 	raw, err := rc.execTarget(target, script, 18*time.Second)
 	if err != nil {
@@ -1463,7 +1467,7 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 			continue
 		}
 		dbESSID := r.Fields["ESSID"]
-		if target == "we" && (dbESSID == "" || isMaskedStars(dbESSID)) {
+		if (target == "we" || target == "vf") && (dbESSID == "" || isMaskedStars(dbESSID)) {
 			if realDB := wssidMap[vn]; realDB != "" {
 				dbESSID = realDB
 			}
@@ -1515,10 +1519,31 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		})
 	}
 
+	var hasDBS, dbsVal, hasEBS, ebsVal bool
 	for _, r := range parseSendcmdXML(sec["WSET"]) {
 		if v, ok := r.Fields["DualBandSync"]; ok {
-			b := v == "1"
-			res.DualBandSync = &b
+			hasDBS = true
+			dbsVal = (v == "1")
+		}
+	}
+	for _, r := range parseSendcmdXML(sec["MAPM"]) {
+		if v, ok := r.Fields["EnBandSteer"]; ok {
+			hasEBS = true
+			ebsVal = (v == "1")
+		}
+	}
+	if hasDBS || hasEBS {
+		eff := dbsVal
+		if hasDBS && hasEBS {
+			eff = dbsVal && ebsVal
+			res.BandSteerMismatch = (dbsVal != ebsVal)
+		} else if hasEBS {
+			eff = ebsVal
+		}
+		res.DualBandSync = &eff
+		if hasEBS {
+			eb := ebsVal
+			res.BandSteerEnable = &eb
 		}
 	}
 
@@ -2522,7 +2547,7 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 			}
 		} else if target == "vf" {
 			vfCards := vfAffectedCardsVault(changes)
-			if len(vfCards) > 0 {
+			if len(vfCards) > 0 || vfNeedsMultiAPReloadVault(changes) {
 				var failedCards []int
 				liveApplied, _, failedCards = rc.applyVFChangesLive(changes)
 				var liveAfter map[int]string

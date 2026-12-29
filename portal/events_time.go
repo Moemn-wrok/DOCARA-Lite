@@ -812,6 +812,8 @@ func (p *Portal) readLocalVFWiFiClients() ([]WiFiClientSnap, []string, bool) {
 
 	iwOut, _ := runCmd("iwconfig")
 	iwESSIDs := mergeLocalMT7916SSIDs(parseLocalIWESSIDs(iwOut))
+	wssidRaw, _ := runCmd("wlandiagcli", "show", "ssidinfo")
+	wssidMap := parseWlandDiagSSIDInfoVF(wssidRaw) // vf-clients
 
 	ssidLabels := make([]string, 0)
 	ssidsOK := false
@@ -829,8 +831,14 @@ func (p *Portal) readLocalVFWiFiClients() ([]WiFiClientSnap, []string, bool) {
 				band = "5GHz"
 			}
 			bm[vn] = band
+			dbESSID := r.Fields["ESSID"]
+			if dbESSID == "" || isStarsOnly(dbESSID) {
+				if realDB := wssidMap[vn]; realDB != "" {
+					dbESSID = realDB
+				}
+			}
 			entry, hasEntry := ssidCache[pendingSSIDKey("vf", r.No)]
-			name, _, _, clearCache := reconcileESSID(r.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+			name, _, _, clearCache := reconcileESSID(dbESSID, iwESSIDs[ifn], entry, hasEntry)
 			if clearCache {
 				clearRows = append(clearRows, r.No)
 			}
@@ -1493,11 +1501,43 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 
 	iwOut, _ := runCmd("iwconfig")
 	iwESSIDs := mergeLocalMT7916SSIDs(parseLocalIWESSIDs(iwOut)) // status
+	wssidRaw, _ := runCmd("wlandiagcli", "show", "ssidinfo")
+	wssidMap := parseWlandDiagSSIDInfoVF(wssidRaw) // vf-status
 	pskCache := p.fetchPSKCacheFromVault()
 
 	wcfgRaw, _ := runCmd("sendcmd", "1", "DB", "p", "WLANCfg")
+	wcfgRows := parseLocalXMLRows(wcfgRaw)
+	if !p.dryRun && len(wssidMap) > 0 {
+		var driftCands []vfSSIDDriftCandidate
+		for _, r := range wcfgRows {
+			ifn := r.Fields["IfName"]
+			vn := r.Fields["ViewName"]
+			en := r.Fields["Enable"] == "1"
+			dbS := wssidMap[vn]
+			if !en || dbS == "" || iwESSIDs[ifn] == "" || dbS == iwESSIDs[ifn] {
+				continue
+			}
+			entry, hasEntry := ssidCache[pendingSSIDKey("vf", r.No)]
+			hasPendMatch := hasEntry && strings.TrimSpace(entry.ESSID) == dbS
+			driftCands = append(driftCands, vfSSIDDriftCandidate{
+				Row:        r.No,
+				ViewName:   vn,
+				IfName:     ifn,
+				Enable:     en,
+				DBESSID:    dbS,
+				LiveESSID:  iwESSIDs[ifn],
+				HasPending: hasPendMatch,
+			})
+		}
+		if len(driftCands) > 0 {
+			if freshIW := vfAutoSyncDriftedSSIDsLocal(driftCands, runCmd); len(freshIW) > 0 {
+				iwESSIDs = mergeLocalMT7916SSIDs(freshIW)
+			}
+		}
+	}
+
 	ssids := make([]map[string]interface{}, 0)
-	for _, r := range parseLocalXMLRows(wcfgRaw) {
+	for _, r := range wcfgRows {
 		ifn := r.Fields["IfName"]
 		vn := r.Fields["ViewName"]
 		en := r.Fields["Enable"] == "1"
@@ -1509,8 +1549,14 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		if !isPrimary && !en {
 			continue
 		}
+		dbESSID := r.Fields["ESSID"]
+		if dbESSID == "" || isStarsOnly(dbESSID) {
+			if realDB := wssidMap[vn]; realDB != "" {
+				dbESSID = realDB
+			}
+		}
 		entry, hasEntry := ssidCache[pendingSSIDKey("vf", r.No)]
-		essid, liveESSID, pendingReboot, clearCache := reconcileESSID(r.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+		essid, liveESSID, pendingReboot, clearCache := reconcileESSID(dbESSID, iwESSIDs[ifn], entry, hasEntry)
 		if clearCache {
 			clearRows = append(clearRows, r.No)
 		}
@@ -1559,10 +1605,32 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 	}
 	res["ssids"] = ssids
 
+	var hasDBS, dbsVal, hasEBS, ebsVal bool
 	wsetRaw, _ := runCmd("sendcmd", "1", "DB", "p", "WLANSetting")
 	for _, r := range parseLocalXMLRows(wsetRaw) {
 		if v, ok := r.Fields["DualBandSync"]; ok {
-			res["dual_band_sync"] = (v == "1")
+			hasDBS = true
+			dbsVal = (v == "1")
+		}
+	}
+	mapmRaw, _ := runCmd("sendcmd", "1", "DB", "p", "MultiAPMaster")
+	for _, r := range parseLocalXMLRows(mapmRaw) {
+		if v, ok := r.Fields["EnBandSteer"]; ok {
+			hasEBS = true
+			ebsVal = (v == "1")
+		}
+	}
+	if hasDBS || hasEBS {
+		effective := dbsVal
+		if hasDBS && hasEBS {
+			effective = dbsVal && ebsVal
+			res["band_steer_mismatch"] = (dbsVal != ebsVal)
+		} else if hasEBS {
+			effective = ebsVal
+		}
+		res["dual_band_sync"] = effective
+		if hasEBS {
+			res["band_steer_enable"] = ebsVal
 		}
 	}
 

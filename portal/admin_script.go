@@ -1205,10 +1205,16 @@ var CONFIG_DICT = {
     tip:'أبقه 0 دائماً.'
   },
   'DualBandSync': {
-    lvl:'yellow', what:'دمج تردد 2.4GHz و 5GHz في اسم وكلمة سر واحدة (Band Steering).',
+    lvl:'yellow', what:'دمج تردد 2.4GHz و 5GHz في اسم وكلمة سر واحدة (WLAN Basic Sync).',
     vals:'0 = شبكتين منفصلتين | 1 = شبكة موحدة.',
-    effect:'عند التفعيل يقرر الراوتر نقل الأجهزة بين الترددين تلقائياً.',
+    effect:'يتكامل مع EnBandSteer لدمج الشبكتين وتوجيه الأجهزة تلقائياً.',
     tip:'فصلهما (0) يمنحك تحكماً أدق لتوصيل الأجهزة السريعة على 5GHz يدوياً.'
+  },
+  'EnBandSteer': {
+    lvl:'yellow', what:'التحكم الرسمي في ميزة Band Steering داخل خدمة multiapd وصفحة WLAN Band Steering على فودافون.',
+    vals:'0 = موقوف (Off) | 1 = مفعّل (On).',
+    effect:'يُحدَّث تلقائياً مع DualBandSync لتطابق 100% بين البورتال وصفحة الراوتر الرسمية.',
+    tip:'اضبطه من قسم توحيد الترددات لضمان تزامن الجدولين معاً.'
   },
   'ESSIDHideEnable': {
     lvl:'yellow', what:'إخفاء اسم شبكة الواي فاي من قوائم البحث.',
@@ -1497,14 +1503,20 @@ async function loadRouterStatus(target, silent){
       mtBox.innerHTML = '';
     }
 
-    // 3) DualBandSync (VF only)
+    // 3) DualBandSync + Band Steering (VF only — full 2-way sync with WLANSetting + MultiAPMaster)
     var dbWrap = document.getElementById('r_dualband_wrap');
+    window._vfDualBandSync = (curRouter === 'vf' && !!d.dual_band_sync);
+    window._vfPskRowByRow = {};
+    (d.ssids || []).forEach(function(s){ window._vfPskRowByRow[s.row] = s.psk_row; });
     if(caps.hasDualBandSync && d.dual_band_sync !== undefined && d.dual_band_sync !== null){
+      var bsBadge = d.band_steer_mismatch
+        ? ' <span class="pill-warn">⚠️ عدم تطابق بين DualBandSync و Band Steering — اضغط «تطبيق وتأكيد» للمزامنة</span>'
+        : (d.dual_band_sync ? ' <span class="pill-on">مفعّل وموحّد</span>' : ' <span class="pill-off">موقوف — شبكتان منفصلتان</span>');
       dbWrap.innerHTML = '<div class="opt-card">' +
-        '<div class="opt-hdr"><h4>توحيد الترددات (DualBandSync / Band Steering)</h4>' +
+        '<div class="opt-hdr"><h4>توحيد الترددات (DualBandSync / Band Steering)' + bsBadge + '</h4>' +
         '<button class="b-green" onclick="applyDualBandSync()">تطبيق وتأكيد</button></div>' +
         '<div class="tog-item"><label><input type="checkbox" id="wf_dbsync" ' + (d.dual_band_sync ? 'checked' : '') + '> تفعيل دمج تردد 2.4GHz و 5GHz في اسم وكلمة مرور واحدة</label>' +
-        '<span class="set-desc">عند التفعيل تظهر شبكة واحدة فقط للأجهزة، ويوجّه الراوتر الموبايلات القريبة تلقائياً لتردد <span class="bidi">5GHz</span> الأسرع والبعيدة لـ <span class="bidi">2.4GHz</span>.</span></div>' +
+        '<span class="set-desc">عند التفعيل يوحّد البورتال <span class="bidi">DualBandSync</span> و <span class="bidi">Band Steering</span> معاً في صفحة الراوتر الرسمية، ويوجّه الأجهزة القريبة تلقائياً لتردد <span class="bidi">5GHz</span> والبعيدة لـ <span class="bidi">2.4GHz</span>.</span></div>' +
       '</div>';
     } else {
       dbWrap.innerHTML = '';
@@ -1522,11 +1534,14 @@ async function loadRouterStatus(target, silent){
         : 'كلمة مرور الاتصال بهذه الشبكة اللاسلكية (لا تقل عن 8 أحرف). اضغط 👁️ لإظهارها أو 📋 لنسخها.';
       var titleSSID = ss.essid ? ('📶 ' + escHtml(ss.essid)) : escHtml(ss.alias);
       var rebootBadge = ss.pending_reboot
-        ? ' <span class="pill-warn">⏳ يُطبَّق بعد إعادة التشغيل (البث الحالي: <span class="ltr">' + escHtml(ss.live_essid || '-') + '</span>)</span>'
+        ? ' <span class="pill-warn">⏳ يُطبَّق بعد إعادة التشغيل (البث الحالي: <span class="ltr">' + escHtml(ss.live_essid || '-') + '</span>)</span>'
+        : '';
+      var bsLinkBadge = (curRouter === 'vf' && window._vfDualBandSync && ss.row === 4)
+        ? ' <span class="pill-pri">🔗 موحّدة مع 2.4GHz (Band Steering)</span>'
         : '';
       return '<div class="opt-card">' +
         '<div class="opt-hdr">' +
-          '<h4>' + titleSSID + ' <span class="pill-pri ltr">' + escHtml(ss.band) + ' • ' + escHtml(ss.ifname) + '</span> ' + (ss.enable ? '<span class="pill-on">مفعّلة</span>' : '<span class="pill-off">موقوفة</span>') + rebootBadge + '</h4>' +
+          '<h4>' + titleSSID + ' <span class="pill-pri ltr">' + escHtml(ss.band) + ' • ' + escHtml(ss.ifname) + '</span> ' + (ss.enable ? '<span class="pill-on">مفعّلة</span>' : '<span class="pill-off">موقوفة</span>') + bsLinkBadge + rebootBadge + '</h4>' +
           '<div class="row-btns">' + cacheBtn + '<button class="b-green" onclick="applySSID(' + ss.row + ',' + ss.psk_row + ')">تطبيق وتأكيد الشبكة</button></div>' +
         '</div>' +
         '<div class="form-grid">' +
@@ -2575,7 +2590,7 @@ async function submitIfaceCfg(){
 async function applyBatch(updates, label, forceExpert){
   if(!confirm('تأكيد تطبيق ' + label + ' على راوتر ' + curRouter.toUpperCase() + ' وحفظ الإعدادات؟')) return;
   if(forceExpert && !confirm('تأكيد مزدوج (وضع الخبير): هل أنت متأكد 100% من تعديل هذا الإعداد الحرج؟')) return;
-  var isWlan = (updates || []).some(function(u){ return /^(WLANCfg|WLANPSK|WLANBase|WLANSetting)$/i.test(String(u.table || '')); });
+  var isWlan = (updates || []).some(function(u){ return /^(WLANCfg|WLANPSK|WLANBase|WLANSetting|MultiAPMaster|MultiAPDomain|MultiAPCfg)$/i.test(String(u.table || '')); });
   toast(isWlan ? 'جارٍ التطبيق الفوري وحفظ إعدادات الواي فاي (قد يستغرق بضع ثوانٍ)...' : 'جارٍ التطبيق والحفظ...', false);
   var ok = await apiPost('/admin/api/router/apply', {target:curRouter, action:'db_batch', updates:updates, save:true, force_expert:!!forceExpert}, {skipOverview: true});
   if(ok){
@@ -2584,8 +2599,34 @@ async function applyBatch(updates, label, forceExpert){
   }
 }
 function applyDualBandSync(){
-  var v = document.getElementById('wf_dbsync').checked ? '1' : '0';
-  applyBatch([{table:'WLANSetting', row:0, key:'DualBandSync', val:v}], 'إعداد DualBandSync', false);
+  var checked = document.getElementById('wf_dbsync').checked;
+  var v = checked ? '1' : '0';
+  var upds = [
+    {table:'WLANSetting', row:0, key:'DualBandSync', val:v},
+    {table:'MultiAPMaster', row:0, key:'EnBandSteer', val:v}
+  ];
+  if(checked){
+    var n0El = document.getElementById('ss_name_0');
+    var n4El = document.getElementById('ss_name_4');
+    var n0 = n0El ? n0El.value.trim() : '';
+    var n4 = n4El ? n4El.value.trim() : '';
+    if(n0 && n0.indexOf('***') === -1 && n0 !== n4){
+      upds.push({table:'WLANCfg', row:4, key:'ESSID', val:n0});
+    }
+    var p0El = document.getElementById('ss_pass_0');
+    var p4El = document.getElementById('ss_pass_4');
+    var p0 = p0El ? p0El.value : '';
+    var p4 = p4El ? p4El.value : '';
+    if(p0 && p0.length >= 8 && p0.indexOf('***') === -1 && p0 !== p4){
+      var psk4 = (window._vfPskRowByRow && window._vfPskRowByRow[4] !== undefined) ? window._vfPskRowByRow[4] : 4;
+      upds.push({table:'WLANPSK', row:psk4, key:'KeyPassphrase', val:p0});
+    }
+    var en4El = document.getElementById('ss_en_4');
+    if(en4El && !en4El.checked){
+      upds.push({table:'WLANCfg', row:4, key:'Enable', val:'1'});
+    }
+  }
+  applyBatch(upds, 'توحيد الترددات (DualBandSync + Band Steering)', false);
 }
 function applyRadio(row){
   var upds = [

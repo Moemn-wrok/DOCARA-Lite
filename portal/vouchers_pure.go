@@ -355,7 +355,7 @@ func parseMT7916DatSSIDs(raw string, is5G bool) map[string]string {
 		}
 		k := strings.TrimSpace(ln[:idx])
 		v := strings.TrimSpace(ln[idx+1:])
-		if v == "" || !strings.HasPrefix(k, "SSID") || len(k) != 5 {
+		if v == "" || strings.HasPrefix(v, "MTK_MERLIN_AP_") || !strings.HasPrefix(k, "SSID") || len(k) != 5 {
 			continue
 		}
 		d := k[4]

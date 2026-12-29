@@ -162,3 +162,16 @@ func TestWESSIDAutoSync_DetectsDriftAndRespectsGuards(t *testing.T) {
 		t.Fatalf("expected only Row 4 -> DOCARA drift sync, got %+v", ch)
 	}
 }
+func TestLiveWiFi_VFMultiAPReloadScript(t *testing.T) {
+	if !vfNeedsMultiAPReloadVault([]wifiDBChange{{Table: "MultiAPMaster", Row: 0, Key: "EnBandSteer", Val: "0"}}) {
+		t.Fatalf("expected MultiAPMaster to trigger reloadcfg")
+	}
+	sc := buildVFApplyScript([]int{0, 1}, true)
+	if !strings.Contains(sc, "sendcmd multiapd.map.master reloadcfg") || strings.Contains(sc, "/dev/null") {
+		t.Fatalf("unexpected VF apply script: %s", sc)
+	}
+	scOnlyMap := buildVFApplyScript(nil, true)
+	if !strings.Contains(scOnlyMap, "VF_MAP_OK") || strings.Contains(scOnlyMap, "wlansetall") {
+		t.Fatalf("standalone reloadcfg script should not reset cards: %s", scOnlyMap)
+	}
+}

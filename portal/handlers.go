@@ -3046,15 +3046,16 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				touchesWLAN := false
 				for _, u := range meta.Updates {
 					changes = append(changes, wifiDBChange{Table: u.Table, Row: u.Row, Key: u.Key, Val: u.Val})
-					if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") || strings.EqualFold(u.Table, "WLANBase") || strings.EqualFold(u.Table, "WLANPSK") {
+					if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") || strings.EqualFold(u.Table, "WLANBase") || strings.EqualFold(u.Table, "WLANPSK") || strings.EqualFold(u.Table, "MultiAPMaster") || strings.EqualFold(u.Table, "MultiAPDomain") {
 						touchesWLAN = true
 					}
 				}
 				vfCards := vfAffectedCards(changes)
+				needMapReload := vfNeedsMultiAPReload(changes)
 				liveApplied := false
 				pendingReboot := false
 				var failedCards []int
-				if len(vfCards) > 0 && !p.dryRun {
+				if (len(vfCards) > 0 || needMapReload) && !p.dryRun {
 					liveApplied, _, failedCards = vfApplyBatchLiveLocal(changes, runCmd)
 				}
 				var liveAfter map[int]string
@@ -3154,7 +3155,7 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 		touchesWLAN := false
 		var parts []string
 		for _, u := range meta.Updates {
-			if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") {
+			if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") || strings.EqualFold(u.Table, "MultiAPMaster") { // vault-proxy-wlan
 				touchesWLAN = true
 			}
 			v := u.Val

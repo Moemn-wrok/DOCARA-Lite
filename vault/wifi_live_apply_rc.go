@@ -123,19 +123,23 @@ func (rc *RouterController) execWELivePlanSerialized(cmds []string) (string, err
 
 func (rc *RouterController) applyVFChangesLive(changes []wifiDBChange) (allOK bool, applied []int, failed []int) {
 	cards := vfAffectedCardsVault(changes)
-	if len(cards) == 0 {
+	needMap := vfNeedsMultiAPReloadVault(changes)
+	if len(cards) == 0 && !needMap {
 		return false, nil, nil
 	}
-	script := buildVFApplyCardsScript(cards)
+	script := buildVFApplyScript(cards, needMap)
 	if script == "" {
 		return false, nil, nil
 	}
 	vaultWiFiApplyMu.Lock()
 	defer vaultWiFiApplyMu.Unlock()
-	timeout := time.Duration(len(cards)*26+8) * time.Second
+	timeout := time.Duration(len(cards)*26+10) * time.Second
 	out, err := rc.execTarget("vf", script, timeout)
 	if err != nil && out == "" {
 		return false, nil, cards
+	}
+	if len(cards) == 0 {
+		return strings.Contains(out, "VF_MAP_OK"), nil, nil
 	}
 	applied, failed = parseVFApplyScriptResults(out, cards)
 	return len(applied) > 0 && len(failed) == 0, applied, failed

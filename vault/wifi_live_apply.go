@@ -102,23 +102,43 @@ func vfBatchDisabledRowsVault(changes []wifiDBChange) map[int]bool {
 	return res
 }
 
-func buildVFApplyCardsScript(cards []int) string {
-	if len(cards) == 0 {
-		return ""
+func vfNeedsMultiAPReloadVault(changes []wifiDBChange) bool {
+	for _, ch := range changes {
+		switch strings.ToLower(strings.TrimSpace(ch.Table)) {
+		case "wlansetting", "multiapmaster", "multiapdomain", "multiapcfg", "wlancfg":
+			return true
+		}
 	}
+	return false
+}
+
+func buildVFApplyCardsScript(cards []int) string {
+	return buildVFApplyScript(cards, false)
+}
+
+func buildVFApplyScript(cards []int, reloadMultiAP bool) string {
 	var cList []string
 	for _, c := range cards {
 		if c == 0 || c == 1 {
 			cList = append(cList, strconv.Itoa(c))
 		}
 	}
-	if len(cList) == 0 {
+	if len(cList) == 0 && !reloadMultiAP {
 		return ""
 	}
-	return fmt.Sprintf(
-		`N=/tmp/vf_live.err; : > "$N"; for c in %s; do i=0; while [ "$i" -lt 10 ]; do st=$(sendcmd 1 wlan_mgr status 2>"$N" | awk '/g_bConfigPidIdle/{print $3; exit}'); [ "$st" = "1" ] && break; sleep 1; i=$((i+1)); done; sendcmd 1 wlan_mgr wlansetall "$c" >"$N" 2>&1; sleep 3; t=3; st=""; while [ "$t" -lt 25 ]; do st=$(sendcmd 1 wlan_mgr status 2>"$N" | awk '/g_bConfigPidIdle/{print $3; exit}'); [ "$st" = "1" ] && break; sleep 1; t=$((t+1)); done; if [ "$st" = "1" ]; then echo "VF_APPLY_OK:$c"; else echo "VF_APPLY_BUSY:$c"; fi; done; rm -f "$N"`,
-		strings.Join(cList, " "),
-	)
+	var parts []string
+	parts = append(parts, `N=/tmp/vf_live.err; : > "$N"`)
+	if len(cList) > 0 {
+		parts = append(parts, fmt.Sprintf(
+			`for c in %s; do i=0; while [ "$i" -lt 10 ]; do st=$(sendcmd 1 wlan_mgr status 2>"$N" | awk '/g_bConfigPidIdle/{print $3; exit}'); [ "$st" = "1" ] && break; sleep 1; i=$((i+1)); done; sendcmd 1 wlan_mgr wlansetall "$c" >"$N" 2>&1; sleep 3; t=3; st=""; while [ "$t" -lt 25 ]; do st=$(sendcmd 1 wlan_mgr status 2>"$N" | awk '/g_bConfigPidIdle/{print $3; exit}'); [ "$st" = "1" ] && break; sleep 1; t=$((t+1)); done; if [ "$st" = "1" ]; then echo "VF_APPLY_OK:$c"; else echo "VF_APPLY_BUSY:$c"; fi; done`,
+			strings.Join(cList, " "),
+		))
+	}
+	if reloadMultiAP {
+		parts = append(parts, `if sendcmd multiapd.map.master reloadcfg >"$N" 2>&1; then echo "VF_MAP_OK"; else echo "VF_MAP_ERR"; fi`)
+	}
+	parts = append(parts, `rm -f "$N"`)
+	return strings.Join(parts, "; ")
 }
 
 func parseVFApplyScriptResults(out string, cards []int) (applied []int, failed []int) {

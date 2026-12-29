@@ -62,3 +62,50 @@ func TestLiveWiFi_VFApplyCardsLiveIdlePolling(t *testing.T) {
 		t.Fatalf("expected initial 3s grace sleep, got %v", sleeps)
 	}
 }
+func TestLiveWiFi_VFMultiAPReloadAndBandSteering(t *testing.T) {
+	if !vfNeedsMultiAPReload([]wifiDBChange{{Table: "MultiAPMaster", Row: 0, Key: "EnBandSteer", Val: "0"}}) {
+		t.Fatalf("MultiAPMaster must require multiapd reloadcfg")
+	}
+	if !vfNeedsMultiAPReload([]wifiDBChange{{Table: "WLANSetting", Row: 0, Key: "DualBandSync", Val: "0"}}) {
+		t.Fatalf("WLANSetting must require multiapd reloadcfg")
+	}
+	if vfNeedsMultiAPReload([]wifiDBChange{{Table: "PPPIF", Row: 0, Key: "Username", Val: "u"}}) {
+		t.Fatalf("PPPIF must not trigger multiapd reloadcfg")
+	}
+
+	reloaded := false
+	execFn := func(bin string, args ...string) (string, error) {
+		if bin == "sendcmd" && len(args) == 2 && args[0] == "multiapd.map.master" && args[1] == "reloadcfg" {
+			reloaded = true
+			return "reload map db ok!\n", nil
+		}
+		return "", nil
+	}
+	ok, applied, failed := vfApplyBatchLiveLocal([]wifiDBChange{{Table: "MultiAPMaster", Row: 0, Key: "EnBandSteer", Val: "0"}}, execFn)
+	if !ok || !reloaded || len(applied) != 0 || len(failed) != 0 {
+		t.Fatalf("standalone MultiAPMaster reload failed: ok=%v reloaded=%v applied=%v failed=%v", ok, reloaded, applied, failed)
+	}
+}
+
+func TestLiveWiFi_VFWlandDiagParseAndAutoSync(t *testing.T) {
+	sample := `<Row No="0"> <DM name="Band" val="2G"/> <DM name="ViewName" val="DEV.WIFI.AP1"/>  <DM name="ESSID" val="DOCARA"/> </Row>
+<Row No="5"> <DM name="Band" val="5G"/> <DM name="ViewName" val="DEV.WIFI.AP5"/>  <DM name="ESSID" val="DOCARA_5G"/> </Row>
+<Row No="6"> <DM name="Band" val="5G"/> <DM name="ViewName" val="DEV.WIFI.AP6"/>  <DM name="ESSID" val="***"/> </Row>`
+	m := parseWlandDiagSSIDInfoVF(sample)
+	if m["DEV.WIFI.AP1"] != "DOCARA" || m["DEV.WIFI.AP5"] != "DOCARA_5G" {
+		t.Fatalf("unexpected parsed map: %+v", m)
+	}
+	if _, ok := m["DEV.WIFI.AP6"]; ok {
+		t.Fatalf("masked SSID must be ignored")
+	}
+
+	cards := buildVFSSIDAutoSyncCards([]vfSSIDDriftCandidate{
+		{Row: 0, ViewName: "DEV.WIFI.AP1", IfName: "wlan0", Enable: true, DBESSID: "DOCARA", LiveESSID: "DOCARA"},
+		{Row: 4, ViewName: "DEV.WIFI.AP5", IfName: "wlan5g0", Enable: true, DBESSID: "DOCARA_5G", LiveESSID: "DOCARA"},
+		{Row: 5, ViewName: "DEV.WIFI.AP6", IfName: "wlan5g1", Enable: false, DBESSID: "SSID6", LiveESSID: "OLD6"},
+		{Row: 1, ViewName: "DEV.WIFI.AP2", IfName: "wlan1", Enable: true, DBESSID: "NEW2", LiveESSID: "OLD2", HasPending: true},
+	})
+	if len(cards) != 1 || cards[0] != 1 {
+		t.Fatalf("expected only card 1 (5GHz) drift sync, got %v", cards)
+	}
+}

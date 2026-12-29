@@ -68,6 +68,7 @@ type fwSetupSnap struct {
 	listenPort   int
 	vpnProxyPort int
 	bypassMACs   []string
+	blockedMACs  []string
 	sessions     []fwSessionSnap
 }
 
@@ -635,12 +636,15 @@ func (p *Portal) readAcctCounters() (upMap, dnMap map[string]uint64) {
 func (p *Portal) snapshotFWConfigLocked(includeSessions bool) fwSetupSnap {
 	bypass := make([]string, len(p.cfg.BypassMACs))
 	copy(bypass, p.cfg.BypassMACs)
+	blocked := make([]string, len(p.cfg.BlockedMACs))
+	copy(blocked, p.cfg.BlockedMACs)
 	snap := fwSetupSnap{
 		lan:          p.cfg.LanIface,
 		routerIP:     p.cfg.RouterIP,
 		listenPort:   p.cfg.ListenPort,
 		vpnProxyPort: p.cfg.VPNProxyPort,
 		bypassMACs:   bypass,
+		blockedMACs:  blocked,
 	}
 	if includeSessions {
 		snap.sessions = make([]fwSessionSnap, 0, len(p.sessions))
@@ -864,6 +868,16 @@ func (p *Portal) setupIptablesFW(snap fwSetupSnap) error {
 	}
 
 	fwdIdx := 1
+	seenFwdBlock := make(map[string]bool)
+	for _, mac := range snap.blockedMACs {
+		mac = strings.ToUpper(strings.TrimSpace(mac))
+		if mac != "" && !seenFwdBlock[mac] {
+			seenFwdBlock[mac] = true
+			if _, err := runIPT("-A", "DOCARA_FWD", "-m", "mac", "--mac-source", mac, "-j", "DROP"); err == nil {
+				fwdIdx++
+			}
+		}
+	}
 	if _, err := runIPT("-A", "DOCARA_FWD", "-p", "udp", "--dport", "53", "-j", "ACCEPT"); err == nil {
 		fwdIdx++
 	}
@@ -1037,10 +1051,15 @@ func (p *Portal) initQoS() {
 	for uname, ucfg := range p.usersCfg {
 		p.updateVPNLimiterLocked(uname, ucfg.DownMbps, ucfg.UpMbps)
 	}
+	for code, v := range p.vouchers {
+		if v != nil {
+			p.updateVPNLimiterLocked(code, v.DownMbps, v.UpMbps)
+		}
+	}
 }
 
 func (p *Portal) syncUserPolicyLocked(uname string, upMap, dnMap map[string]uint64) {
-	ucfg, ok := p.usersCfg[uname]
+	ucfg, _, _, _, ok := p.lookupAccountLocked(uname)
 	if !ok {
 		return
 	}
@@ -1122,12 +1141,12 @@ func (p *Portal) pruneStaleMaps(now time.Time) {
 		activeUsers[s.Username] = true
 	}
 	for u := range p.vpnLimiters {
-		if _, exists := p.usersCfg[u]; !exists && !activeUsers[u] {
+		if !p.hasAccountLocked(u) && !activeUsers[u] {
 			delete(p.vpnLimiters, u)
 		}
 	}
 	for u := range p.userBudgets {
-		if _, exists := p.usersCfg[u]; !exists && !activeUsers[u] {
+		if !p.hasAccountLocked(u) && !activeUsers[u] {
 			delete(p.userBudgets, u)
 		}
 	}

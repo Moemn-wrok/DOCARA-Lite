@@ -517,6 +517,7 @@ type AdminUserView struct {
 
 type AdminSessionView struct {
 	Username      string `json:"username"`
+	IsVoucher     bool   `json:"is_voucher"`
 	DeviceName    string `json:"device_name"`
 	IP            string `json:"ip"`
 	MAC           string `json:"mac"`
@@ -581,6 +582,7 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		sessList = append(sessList, AdminSessionView{
 			Username:      s.Username,
+			IsVoucher:     p.vouchers != nil && p.vouchers[s.Username] != nil,
 			DeviceName:    s.DeviceName,
 			IP:            s.IP,
 			MAC:           s.MAC,
@@ -717,17 +719,23 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	evSaveEn := p.cfg.EventLogSaveEnabled == nil || *p.cfg.EventLogSaveEnabled
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":                     true,
-		"version":                appVersion,
-		"vault_url":              p.vaultURL,
-		"vault_ok":               p.vaultOK,
-		"users":                  userList,
-		"sessions":               sessList,
-		"online_users":           onlineUsers,
-		"total_users":            len(userList),
-		"online_devs":            len(sessList),
-		"bypass_macs":            p.cfg.BypassMACs,
-		"known_devices":          knownDevs,
+		"ok":            true,
+		"version":       appVersion,
+		"vault_url":     p.vaultURL,
+		"vault_ok":      p.vaultOK,
+		"users":         userList,
+		"sessions":      sessList,
+		"online_users":  onlineUsers,
+		"total_users":   len(userList),
+		"online_devs":   len(sessList),
+		"bypass_macs":   p.cfg.BypassMACs,
+		"known_devices": knownDevs,
+		"blocked_macs": func() []string {
+			if p.cfg.BlockedMACs == nil {
+				return []string{}
+			}
+			return p.cfg.BlockedMACs
+		}(),
 		"router_ip":              p.cfg.RouterIP,
 		"vpn_proxy_port":         p.cfg.VPNProxyPort,
 		"vpn_allow_http_host":    p.cfg.VPNAllowHTTPHost,
@@ -774,7 +782,9 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"we_time_synced":         p.weTimeSynced,
 		"event_log_save_enabled": evSaveEn,
 		"event_log_save_min":     p.cfg.EventLogSaveMin,
+		"event_log_max_ram":      p.maxRamEventsLocked(),
 		"events_count":           len(p.events),
+		"vouchers_count":         len(p.vouchers),
 		"wifi_clients":           p.getSortedWiFiClientsLocked(),
 		"vf_ssids":               p.vfSSIDNames,
 		"we_ssids":               p.weSSIDNames,
@@ -968,6 +978,11 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 
 	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
+	if _, vMatch := p.findVoucherLocked(req.Username); vMatch != "" {
+		p.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "يوجد كرت (Voucher) بنفس هذا الاسم بالفعل — اختر اسماً آخر أو احذف الكرت أولاً"})
+		return
+	}
 	oldCfg, existed := p.usersCfg[req.Username]
 	if mode == "create" {
 		if existingKey, dup := p.findUserKeyCILocked(req.Username); dup {
@@ -1481,13 +1496,26 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 	}
 
 	count := 0
+	regAffected := false // adminkick-pin
 	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
 	if req.IP != "" {
+		if sess, ok := p.sessions[req.IP]; ok {
+			if _, isReg := p.usersCfg[sess.Username]; isReg {
+				regAffected = true
+			} else {
+				p.markVouchersDirtyLocked(false)
+			}
+		}
 		if p.endSessionLocked(req.IP, "admin kick", true, upMap, dnMap) != nil {
 			count = 1
 		}
 	} else if req.Username != "" {
+		if _, isReg := p.usersCfg[req.Username]; isReg {
+			regAffected = true
+		} else {
+			p.markVouchersDirtyLocked(false)
+		}
 		var ips []string
 		for ip, s := range p.sessions {
 			if s.Username == req.Username {
@@ -1501,13 +1529,15 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 		p.eraseCookiesByUserLocked(req.Username)
 	}
 	if count > 0 || req.Username != "" {
-		p.markMTDirtyLocked(false, false)
+		if regAffected {
+			p.markMTDirtyLocked(false, false)
+		}
 		p.markStateDirtyLocked(true)
 	}
 	p.mu.Unlock()
 
 	p.drainFW()
-	if count > 0 {
+	if count > 0 && regAffected {
 		p.triggerPinUpdate()
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"ok": fmt.Sprintf("تم فصل %d جهاز ومسح الكوكيز الخاصة به", count)})
@@ -1549,6 +1579,7 @@ func (p *Portal) handleAdminBypass(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Action == "add" && !exists {
 		updated = append(updated, mac)
+		p.cfg.BlockedMACs = removeMACFromList(p.cfg.BlockedMACs, mac)
 		p.logEventLocked("vf", "firewall", "ok", "إضافة MAC لقائمة الاستثناء (Bypass)", mac)
 	} else if req.Action == "del" {
 		p.logEventLocked("vf", "firewall", "info", "إزالة MAC من قائمة الاستثناء (Bypass)", mac)
@@ -1577,6 +1608,82 @@ func (p *Portal) handleAdminBypass(w http.ResponseWriter, r *http.Request) {
 	p.drainFW()
 	p.triggerPinUpdate()
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "تم تحديث قائمة الاستثناءات وتطبيقها على الفايروول"})
+}
+
+func (p *Portal) handleAdminBlock(w http.ResponseWriter, r *http.Request) {
+	if !p.requireAdminPost(w, r, true) {
+		return
+	}
+	var req struct {
+		Action string `json:"action"` // add or del
+		MAC    string `json:"mac"`
+	}
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
+	mac := strings.ToUpper(strings.TrimSpace(req.MAC))
+	if _, err := net.ParseMAC(mac); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "صيغة MAC غير صحيحة (مثال: AA:BB:CC:DD:EE:FF)"})
+		return
+	}
+
+	upMap, dnMap := p.readAcctCounters()
+	regKicked := false
+	kicked := 0
+	p.mu.Lock()
+	devName := p.resolveDeviceNameLocked(mac, mac)
+	if req.Action == "add" {
+		if !containsMACInList(p.cfg.BlockedMACs, mac) {
+			p.cfg.BlockedMACs = append(p.cfg.BlockedMACs, mac)
+		}
+		p.cfg.BypassMACs = removeMACFromList(p.cfg.BypassMACs, mac)
+		var kickIPs []string
+		for ip, s := range p.sessions {
+			if strings.EqualFold(s.MAC, mac) {
+				kickIPs = append(kickIPs, ip)
+			}
+		}
+		for _, ip := range kickIPs {
+			if s := p.sessions[ip]; s != nil {
+				if _, isReg := p.usersCfg[s.Username]; isReg {
+					regKicked = true
+				} else {
+					p.markVouchersDirtyLocked(false)
+				}
+			}
+			p.endSessionLocked(ip, "device blocked", true, upMap, dnMap)
+			kicked++
+		}
+		p.eraseCookieByMACLocked(mac)
+		p.logEventLocked("vf", "firewall", "warn", fmt.Sprintf("حظر جهاز نهائياً (MAC Block): %s", devName), mac)
+	} else if req.Action == "del" {
+		p.cfg.BlockedMACs = removeMACFromList(p.cfg.BlockedMACs, mac)
+		p.logEventLocked("vf", "firewall", "ok", fmt.Sprintf("فك حظر جهاز (MAC Unblock): %s", devName), mac)
+	} else {
+		p.mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "إجراء غير معروف"})
+		return
+	}
+	if p.cfg.BlockedMACs == nil {
+		p.cfg.BlockedMACs = []string{}
+	}
+	p.enqueueFWReapplyLocked()
+	p.markConfigDirtyLocked(true)
+	if kicked > 0 {
+		p.markStateDirtyLocked(true)
+	}
+	p.mu.Unlock()
+
+	p.drainFW()
+	if regKicked {
+		p.triggerPinUpdate()
+	}
+	msg := fmt.Sprintf("تم فك حظر الجهاز %s (%s) بنجاح ✓", devName, mac)
+	if req.Action == "add" {
+		msg = fmt.Sprintf("تم حظر الجهاز %s (%s) وفصله نهائياً من الشبكة ✓", devName, mac)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"ok": msg})
 }
 
 func (p *Portal) handleAdminDeviceName(w http.ResponseWriter, r *http.Request) {
@@ -1862,6 +1969,7 @@ func (p *Portal) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		AutoSync            *bool   `json:"auto_sync"`
 		EventLogSaveEnabled *bool   `json:"event_log_save_enabled"`
 		EventLogSaveMin     *int    `json:"event_log_save_min"`
+		EventLogMaxRAM      *int    `json:"event_log_max_ram"`
 		PinIntervalSec      int     `json:"pin_interval_sec"`
 		KeepaliveTimeoutSec *int    `json:"keepalive_timeout_sec"`
 		TelegramPingEnabled *bool   `json:"telegram_ping_enabled"`
@@ -1946,6 +2054,15 @@ func (p *Portal) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.EventLogSaveMin != nil && *req.EventLogSaveMin >= 1 && *req.EventLogSaveMin <= 1440 {
 		p.cfg.EventLogSaveMin = *req.EventLogSaveMin
+	}
+	if req.EventLogMaxRAM != nil {
+		if *req.EventLogMaxRAM < minEventLogMaxRAM || *req.EventLogMaxRAM > maxEventLogMaxRAM {
+			p.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("الحد الأقصى لسجل الأحداث في الرام يجب أن يكون بين %d و %d", minEventLogMaxRAM, maxEventLogMaxRAM)})
+			return
+		}
+		p.cfg.EventLogMaxRAM = *req.EventLogMaxRAM
+		p.trimEventsLocked()
 	}
 	if req.PinIntervalSec >= 15 && req.PinIntervalSec <= 3600 {
 		p.cfg.PinIntervalSec = req.PinIntervalSec
@@ -2056,6 +2173,7 @@ func (p *Portal) handleAdminConfigInspect(w http.ResponseWriter, r *http.Request
 			{"key": "auto_sync_mikrotik", "val": strconv.FormatBool(autoSync), "editable": true, "type": "bool", "level": "green"},
 			{"key": "event_log_save_enabled", "val": strconv.FormatBool(evSave), "editable": true, "type": "bool", "level": "green"},
 			{"key": "event_log_save_min", "val": strconv.Itoa(p.cfg.EventLogSaveMin), "editable": true, "type": "int", "level": "green"},
+			{"key": "event_log_max_ram", "val": strconv.Itoa(p.maxRamEventsLocked()), "editable": false, "type": "int", "level": "green"},
 			{"key": "pin_interval_sec", "val": strconv.Itoa(p.cfg.PinIntervalSec), "editable": true, "type": "int", "level": "green"},
 			{"key": "keepalive_timeout_sec", "val": strconv.Itoa(p.cfg.KeepaliveTimeoutSec), "editable": true, "type": "int", "level": "yellow"},
 			{"key": "telegram_ping_enabled", "val": strconv.FormatBool(p.isPingEnabledLocked()), "editable": true, "type": "bool", "level": "green"},
@@ -2223,6 +2341,8 @@ func (p *Portal) handleAdminExportCleanConfig(w http.ResponseWriter, r *http.Req
 		AutoSyncMikrotik:    boolPtr(autoSyncVal),
 		EventLogSaveEnabled: boolPtr(evSaveVal),
 		EventLogSaveMin:     p.cfg.EventLogSaveMin,
+		EventLogMaxRAM:      p.maxRamEventsLocked(),
+		BlockedMACs:         append([]string(nil), p.cfg.BlockedMACs...),
 		AdminUser:           "admin",
 		AdminPass:           "admin123",
 		TelegramToken:       "",
@@ -2291,6 +2411,7 @@ func (p *Portal) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 		"we_time_synced": p.weTimeSynced,
 		"save_enabled":   evSaveEn,
 		"save_min":       p.cfg.EventLogSaveMin,
+		"max_ram":        p.maxRamEventsLocked(),
 	}
 	p.mu.Unlock()
 
@@ -2305,6 +2426,7 @@ func (p *Portal) handleAdminEventsAction(w http.ResponseWriter, r *http.Request)
 		Action      string `json:"action"`
 		Enabled     bool   `json:"enabled"`
 		IntervalMin int    `json:"interval_min"`
+		MaxRAM      int    `json:"max_ram"`
 	}
 	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات غير صالحة"})
@@ -2341,8 +2463,12 @@ func (p *Portal) handleAdminEventsAction(w http.ResponseWriter, r *http.Request)
 		p.mu.Lock()
 		p.cfg.EventLogSaveEnabled = boolPtr(req.Enabled)
 		p.cfg.EventLogSaveMin = req.IntervalMin
+		if req.MaxRAM >= minEventLogMaxRAM && req.MaxRAM <= maxEventLogMaxRAM {
+			p.cfg.EventLogMaxRAM = req.MaxRAM
+			p.trimEventsLocked()
+		}
 		p.logEventLocked("sys", "portal", "ok",
-			fmt.Sprintf("تعديل حفظ اللوج الدوري: %v (كل %d دقيقة)", req.Enabled, req.IntervalMin), "")
+			fmt.Sprintf("تعديل إعدادات السجل: حفظ دوري=%v (كل %d د) | حد الرام=%d", req.Enabled, req.IntervalMin, p.maxRamEventsLocked()), "")
 		p.markConfigDirtyLocked(true)
 		p.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "تم حفظ إعداد الحفظ الدوري لسجل الأحداث"})
@@ -2689,8 +2815,45 @@ func (p *Portal) handleAdminRouterStatus(w http.ResponseWriter, r *http.Request)
 		target = "vf"
 	}
 
+	syncSSIDLabelsFromPayload := func(t string, pl map[string]interface{}) {
+		var labels []string
+		if arr, ok := pl["ssids"].([]map[string]interface{}); ok {
+			for _, item := range arr {
+				en, _ := item["enable"].(bool)
+				band, _ := item["band"].(string)
+				name, _ := item["essid"].(string)
+				if en && strings.TrimSpace(name) != "" {
+					labels = append(labels, fmt.Sprintf("%s: %s", band, strings.TrimSpace(name)))
+				}
+			}
+		} else if arr, ok := pl["ssids"].([]interface{}); ok {
+			for _, raw := range arr {
+				if item, ok := raw.(map[string]interface{}); ok {
+					en, _ := item["enable"].(bool)
+					band, _ := item["band"].(string)
+					name, _ := item["essid"].(string)
+					if en && strings.TrimSpace(name) != "" {
+						labels = append(labels, fmt.Sprintf("%s: %s", band, strings.TrimSpace(name)))
+					}
+				}
+			}
+		} else {
+			return
+		}
+		p.mu.Lock()
+		if t == "we" {
+			p.weSSIDNames = labels
+		} else {
+			p.vfSSIDNames = labels
+		}
+		p.mu.Unlock()
+	}
+	_ = func() { /* extractActiveSSIDLabels marker */ }
+
 	if target == "vf" && !p.dryRun {
-		writeJSON(w, http.StatusOK, p.collectLocalVFStatus())
+		vfStatus := p.collectLocalVFStatus()
+		syncSSIDLabelsFromPayload("vf", vfStatus)
+		writeJSON(w, http.StatusOK, vfStatus)
 		return
 	}
 
@@ -2705,6 +2868,7 @@ func (p *Portal) handleAdminRouterStatus(w http.ResponseWriter, r *http.Request)
 	}
 	var payload map[string]interface{}
 	if err := json.Unmarshal(data, &payload); err == nil {
+		syncSSIDLabelsFromPayload(target, payload)
 		if clientsRaw, ok := payload["clients"].([]interface{}); ok {
 			for _, item := range clientsRaw {
 				if cm, ok := item.(map[string]interface{}); ok {
@@ -2882,20 +3046,36 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				touchesWLAN := false
 				for _, u := range meta.Updates {
 					changes = append(changes, wifiDBChange{Table: u.Table, Row: u.Row, Key: u.Key, Val: u.Val})
-					if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") || strings.EqualFold(u.Table, "WLANBase") || strings.EqualFold(u.Table, "WLANPSK") {
+					if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") || strings.EqualFold(u.Table, "WLANBase") || strings.EqualFold(u.Table, "WLANPSK") || strings.EqualFold(u.Table, "MultiAPMaster") || strings.EqualFold(u.Table, "MultiAPDomain") {
 						touchesWLAN = true
 					}
 				}
 				vfCards := vfAffectedCards(changes)
+				needMapReload := vfNeedsMultiAPReload(changes)
 				liveApplied := false
 				pendingReboot := false
 				var failedCards []int
-				if len(vfCards) > 0 && !p.dryRun {
+				if (len(vfCards) > 0 || needMapReload) && !p.dryRun {
 					liveApplied, _, failedCards = vfApplyBatchLiveLocal(changes, runCmd)
 				}
 				var liveAfter map[int]string
 				if hasESSIDUpdate && liveApplied {
-					liveAfter = captureLocalVFLiveESSIDByRow()
+					for try := 0; try < 4; try++ {
+						liveAfter = captureLocalVFLiveESSIDByRow()
+						allMatched := true
+						for _, u := range meta.Updates {
+							if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isStarsOnly(u.Val) {
+								if liveAfter[u.Row] != strings.TrimSpace(u.Val) {
+									allMatched = false
+									break
+								}
+							}
+						}
+						if allMatched {
+							break
+						}
+						time.Sleep(750 * time.Millisecond)
+					}
 				}
 				disRows := vfBatchDisabledRows(changes)
 				for _, u := range meta.Updates {
@@ -2912,7 +3092,7 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 					p.refreshSSIDsCache("vf")
 				}
 				detailMsg := fmt.Sprintf("تم تطبيق %d إعداد على فودافون وحفظهم بنجاح", len(meta.Updates))
-				if len(vfCards) > 0 && !p.dryRun {
+				if (len(vfCards) > 0 || needMapReload) && !p.dryRun { // vf-map-status-msg
 					if liveApplied && !pendingReboot {
 						detailMsg = fmt.Sprintf("تم تطبيق %d إعداد واي فاي على فودافون فوراً وحفظهم بنجاح (بدون إعادة تشغيل)", len(meta.Updates))
 					} else if len(failedCards) > 0 || pendingReboot {
@@ -2975,7 +3155,7 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 		touchesWLAN := false
 		var parts []string
 		for _, u := range meta.Updates {
-			if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") {
+			if strings.EqualFold(u.Table, "WLANCfg") || strings.EqualFold(u.Table, "WLANSetting") || strings.EqualFold(u.Table, "MultiAPMaster") { // vault-proxy-wlan
 				touchesWLAN = true
 			}
 			v := u.Val
@@ -3260,10 +3440,26 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 	upMap, dnMap := p.readAcctCounters()
 
 	p.mu.Lock()
+	if mac != "" && p.isBlockedMACLocked(mac) {
+		p.logEventLocked("vf", "firewall", "warn", fmt.Sprintf("منع تسجيل دخول جهاز محظور: %s", mac), "IP: "+ip+" | User: "+uname)
+		p.mu.Unlock()
+		renderLogin(w, uname, "This device is blocked by the network administrator")
+		return
+	}
 	ucfg, ok := p.usersCfg[uname]
-	passOK := ok && constantTimeEqualStr(ucfg.Password, pass)
+	isVoucher := false
+	passOK := false
+	if ok {
+		passOK = constantTimeEqualStr(ucfg.Password, pass)
+	} else if v, vKey := p.findVoucherLocked(uname); v != nil {
+		uname = vKey
+		ucfg = v.toUserConfig()
+		isVoucher = true
+		ok = true
+		passOK = voucherPasswordMatches(v, pass)
+	}
 	if !passOK {
-		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("محاولة دخول فاشلة للحساب: %s", uname), "IP: "+ip)
+		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("محاولة دخول فاشلة للحساب/الكرت: %s", uname), "IP: "+ip)
 		p.mu.Unlock()
 		hotspotLoginLimiter.recordFailureLimit(ip, now, hotspotLoginMaxFails, hotspotLoginWindow, hotspotLoginLockout)
 		renderLogin(w, uname, "Invalid username or password")
@@ -3271,23 +3467,26 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	hotspotLoginLimiter.clear(ip)
 	if ucfg.Disabled {
-		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("منع دخول حساب معطّل: %s", uname), "IP: "+ip)
+		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("منع دخول حساب/كرت معطّل: %s", uname), "IP: "+ip)
 		p.mu.Unlock()
 		renderLogin(w, uname, "This account is temporarily disabled by admin")
 		return
 	}
 	if expired, _, expAt, _, _ := p.getUserExpiryInfoLocked(uname); expired {
 		expStr := toCairo(time.Unix(expAt, 0).UTC()).Format("2006-01-02 15:04")
-		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("منع دخول حساب منتهي الصلاحية: %s", uname), "Expired: "+expStr)
+		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("منع دخول منتهي الصلاحية: %s", uname), "Expired: "+expStr)
+		if isVoucher {
+			p.autoPurgeVoucherLocked(uname, "subscription expired")
+		}
 		p.mu.Unlock()
 		renderLogin(w, uname, fmt.Sprintf("Subscription expired for %s on %s (Cairo)", uname, expStr))
 		return
 	}
-	ust := p.state.Users[uname]
-	if ust == nil || ust.UsedBytes >= ust.QuotaBytes {
-		usedStr := "0 B"
-		if ust != nil {
-			usedStr = formatExact(ust.UsedBytes)
+	if p.isAccountQuotaExhaustedLocked(uname) {
+		_, usedB, _, _, _ := p.lookupAccountLocked(uname)
+		usedStr := formatExact(usedB)
+		if isVoucher {
+			p.autoPurgeVoucherLocked(uname, "traffic limit reached")
 		}
 		p.mu.Unlock()
 		renderLogin(w, uname, fmt.Sprintf("Quota exhausted for %s (Used: %s)", uname, usedStr))
@@ -3318,7 +3517,9 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	p.drainFW()
 	setHotspotHTTPCookie(w, tok)
-	p.triggerPinUpdate()
+	if !isVoucher {
+		p.triggerPinUpdate()
+	}
 	log.Printf("Login success: user=%s dev=%s ip=%s mac=%s vpn_lock=%v (1-year cookie granted)",
 		sess.Username, sess.DeviceName, sess.IP, sess.MAC, sess.VPNLock)
 	http.Redirect(w, r, "/status", http.StatusFound)
@@ -3343,6 +3544,8 @@ type StatusPayload struct {
 	Uptime          string       `json:"uptime"`
 	VPNLock         bool         `json:"vpn_lock"`
 	IsPS            bool         `json:"is_ps"`
+	IsVoucher       bool         `json:"is_voucher"`
+	VoucherBatch    string       `json:"voucher_batch,omitempty"`
 	LastSNI         string       `json:"last_sni"`
 	ActiveTunnels   int32        `json:"active_tunnels"`
 	BlockedCount    uint64       `json:"blocked_count"`
@@ -3377,11 +3580,17 @@ func (p *Portal) buildStatusPayload(ip string) StatusPayload {
 		return StatusPayload{Active: false}
 	}
 	sess.LastSeen = time.Now()
-	ust := p.state.Users[sess.Username]
-	if ust == nil {
+	ucfg, usedBytes, quotaBytes, isVoucher, okAcc := p.lookupAccountLocked(sess.Username)
+	if !okAcc {
 		return StatusPayload{Active: false}
 	}
-	ucfg := p.usersCfg[sess.Username]
+	vBatch := ""
+	if isVoucher && p.vouchers != nil {
+		if v := p.vouchers[sess.Username]; v != nil {
+			vBatch = v.Batch
+		}
+	}
+	ust := &UserState{UsedBytes: usedBytes, QuotaBytes: quotaBytes}
 
 	var rem uint64
 	if ust.QuotaBytes > ust.UsedBytes {
@@ -3437,7 +3646,9 @@ func (p *Portal) buildStatusPayload(ip string) StatusPayload {
 		MAC:             sess.MAC,
 		Uptime:          formatUptime(time.Since(sess.LoginTime)),
 		VPNLock:         sess.VPNLock,
-		IsPS:            isPSUser(sess.Username, ucfg),
+		IsPS:            isAccountPS(sess.Username, ucfg, isVoucher),
+		IsVoucher:       isVoucher,
+		VoucherBatch:    vBatch,
 		LastSNI:         sess.LastSNI,
 		ActiveTunnels:   sess.ActiveTunnels.Load(),
 		BlockedCount:    sess.BlockedCount.Load(),
@@ -3507,11 +3718,13 @@ func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 	var rec *LogoutReceipt
 	changed := false
+	regChanged := false // logout-pin
 	upMap, dnMap := p.readAcctCounters()
 
 	p.mu.Lock()
 	if sess, ok := p.sessions[ip]; ok {
 		uname := sess.Username
+		_, isReg := p.usersCfg[uname]
 		if kickAll {
 			var otherIPs []string
 			for dip, ds := range p.sessions {
@@ -3526,7 +3739,12 @@ func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 		} else {
 			rec = p.endSessionLocked(ip, "user logout", true, upMap, dnMap)
 		}
-		p.markMTDirtyLocked(false, false)
+		if isReg {
+			p.markMTDirtyLocked(false, false)
+			regChanged = true
+		} else {
+			p.markVouchersDirtyLocked(true)
+		}
 		p.markStateDirtyLocked(true)
 		changed = true
 	} else if prev, ok := p.logoutReceipts[ip]; ok {
@@ -3536,7 +3754,7 @@ func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 	p.drainFW()
 	clearHotspotHTTPCookie(w)
-	if changed {
+	if changed && regChanged {
 		p.triggerPinUpdate()
 	}
 	if rec != nil {

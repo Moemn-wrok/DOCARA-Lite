@@ -170,28 +170,30 @@ type DBRow struct {
 }
 
 type RouterStatusPayload struct {
-	OK           bool              `json:"ok"`
-	Target       string            `json:"target"`
-	Model        string            `json:"model"`
-	IP           string            `json:"ip"`
-	MAC          string            `json:"mac"`
-	Uptime       string            `json:"uptime"`
-	FreeRAMMB    uint64            `json:"free_ram_mb"`
-	SystemTime   string            `json:"system_time"`
-	VFAuthSet    bool              `json:"vf_auth_set"`
-	LEDOn        *bool             `json:"led_on,omitempty"`
-	LEDPersist   bool              `json:"led_persist_off"`
-	Error        string            `json:"error,omitempty"`
-	Ports        []RouterPortInfo  `json:"ports"`
-	Radios       []RouterRadioInfo `json:"radios"`
-	SSIDs        []RouterSSIDInfo  `json:"ssids"`
-	DualBandSync *bool             `json:"dual_band_sync,omitempty"`
-	Clients      []WiFiClientInfo  `json:"clients"`
-	PPPoE        *RouterPPPoEInfo  `json:"pppoe,omitempty"`
-	DSL          *RouterDSLInfo    `json:"dsl,omitempty"`
-	Tables       []string          `json:"tables"`
-	HW           *HardwareMetrics  `json:"hw,omitempty"`
-	Interfaces   []InterfaceInfo   `json:"interfaces,omitempty"`
+	OK                bool              `json:"ok"`
+	Target            string            `json:"target"`
+	Model             string            `json:"model"`
+	IP                string            `json:"ip"`
+	MAC               string            `json:"mac"`
+	Uptime            string            `json:"uptime"`
+	FreeRAMMB         uint64            `json:"free_ram_mb"`
+	SystemTime        string            `json:"system_time"`
+	VFAuthSet         bool              `json:"vf_auth_set"`
+	LEDOn             *bool             `json:"led_on,omitempty"`
+	LEDPersist        bool              `json:"led_persist_off"`
+	Error             string            `json:"error,omitempty"`
+	Ports             []RouterPortInfo  `json:"ports"`
+	Radios            []RouterRadioInfo `json:"radios"`
+	SSIDs             []RouterSSIDInfo  `json:"ssids"`
+	DualBandSync      *bool             `json:"dual_band_sync,omitempty"`
+	BandSteerEnable   *bool             `json:"band_steer_enable,omitempty"`
+	BandSteerMismatch bool              `json:"band_steer_mismatch,omitempty"`
+	Clients           []WiFiClientInfo  `json:"clients"`
+	PPPoE             *RouterPPPoEInfo  `json:"pppoe,omitempty"`
+	DSL               *RouterDSLInfo    `json:"dsl,omitempty"`
+	Tables            []string          `json:"tables"`
+	HW                *HardwareMetrics  `json:"hw,omitempty"`
+	Interfaces        []InterfaceInfo   `json:"interfaces,omitempty"`
 }
 
 type RouterController struct {
@@ -351,16 +353,28 @@ func (rc *RouterController) deletePendingSSID(target string, row int) {
 func reconcileESSIDVault(dbVal, iwVal string, entry PendingSSIDEntry, hasEntry bool) (essid, liveESSID string, pendingReboot, clearCache bool) {
 	d := strings.TrimSpace(dbVal)
 	live := strings.TrimSpace(iwVal)
+	want := strings.TrimSpace(entry.ESSID)
+	liveAt := strings.TrimSpace(entry.LiveAtApply)
+
 	if d != "" && !isMaskedStars(d) {
-		return d, live, (live != "" && d != live), hasEntry
+		if live == "" || d == live {
+			return d, live, false, hasEntry
+		}
+		if hasEntry && want == d {
+			return d, live, true, false
+		}
+		// Otherwise the live radio changed externally (e.g., Router Web UI): trust live and clear stale cache.
+		return live, live, false, hasEntry
 	}
 	if hasEntry {
-		want := strings.TrimSpace(entry.ESSID)
 		if want != "" && !isMaskedStars(want) {
 			if live != "" && live == want {
 				return live, live, false, true
 			}
-			if entry.LiveAtApply != "" && live != "" && live != entry.LiveAtApply {
+			if live != "" && liveAt != "" && live != liveAt {
+				return live, live, false, true
+			}
+			if live != "" && liveAt == "" && entry.UpdatedAt > 0 && time.Now().Unix()-entry.UpdatedAt > 15 {
 				return live, live, false, true
 			}
 			return want, live, (live != "" && want != live), false
@@ -1223,6 +1237,11 @@ echo "@@SEC:NETDEV@@"; cat /proc/net/dev
 echo "@@SEC:IFMETA@@"; E=/tmp/doc_if.err; [ -w /dev/null ] && E=/dev/null; for d in /sys/class/net/*; do n=${d##*/}; echo "$n|$(cat $d/address 2>$E)|$(cat $d/mtu 2>$E)|$(cat $d/flags 2>$E)|$(cat $d/operstate 2>$E)|$(cat $d/carrier 2>$E)"; done; [ "$E" != "/dev/null" ] && rm -f "$E"
 echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 `)
+	if target == "we" { // we-ssidinfo
+		script += "\necho \"@@SEC:WSSID@@\"; wlandiagcli show ssidinfo 2>/dev/null"
+	} else if target == "vf" {
+		script += "\necho \"@@SEC:MAPM@@\"; sendcmd 1 DB p MultiAPMaster\necho \"@@SEC:WSSID@@\"; wlandiagcli show ssidinfo"
+	}
 	raw, err := rc.execTarget(target, script, 18*time.Second)
 	if err != nil {
 		res.Error = err.Error()
@@ -1400,9 +1419,39 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 	}
 
 	iwESSIDs := parseIWConfigESSIDs(sec["IWCFG"])
+	wcfgRows := parseSendcmdXML(sec["WCFG"])
+	wssidMap := parseWlandDiagSSIDInfo(sec["WSSID"])
+	if target == "we" && len(wssidMap) > 0 {
+		var driftCands []weSSIDDriftCandidate
+		for _, r := range wcfgRows {
+			ifn := r.Fields["IfName"]
+			vn := r.Fields["ViewName"]
+			en := r.Fields["Enable"] == "1"
+			dbS := wssidMap[vn]
+			if !en || dbS == "" || iwESSIDs[ifn] == "" || dbS == iwESSIDs[ifn] {
+				continue
+			}
+			entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault("we", r.No)]
+			hasPendMatch := hasEntry && strings.TrimSpace(entry.ESSID) == dbS
+			driftCands = append(driftCands, weSSIDDriftCandidate{
+				Row:        r.No,
+				ViewName:   vn,
+				IfName:     ifn,
+				Enable:     en,
+				DBESSID:    dbS,
+				LiveESSID:  iwESSIDs[ifn],
+				HasPending: hasPendMatch,
+			})
+		}
+		if len(driftCands) > 0 {
+			if freshIW := rc.autoSyncWEDriftedSSIDs(driftCands); len(freshIW) > 0 {
+				iwESSIDs = freshIW
+			}
+		}
+	}
 
 	apBandMap := make(map[string]string)
-	for _, r := range parseSendcmdXML(sec["WCFG"]) {
+	for _, r := range wcfgRows {
 		ifn := r.Fields["IfName"]
 		vn := r.Fields["ViewName"]
 		en := r.Fields["Enable"] == "1"
@@ -1417,8 +1466,14 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		if !isPrimary && !en {
 			continue
 		}
+		dbESSID := r.Fields["ESSID"]
+		if (target == "we" || target == "vf") && (dbESSID == "" || isMaskedStars(dbESSID)) {
+			if realDB := wssidMap[vn]; realDB != "" {
+				dbESSID = realDB
+			}
+		}
 		entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault(target, r.No)]
-		essid, liveESSID, pendingReboot, clearCache := reconcileESSIDVault(r.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+		essid, liveESSID, pendingReboot, clearCache := reconcileESSIDVault(dbESSID, iwESSIDs[ifn], entry, hasEntry)
 		if clearCache {
 			rc.deletePendingSSID(target, r.No)
 		}
@@ -1464,10 +1519,31 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		})
 	}
 
+	var hasDBS, dbsVal, hasEBS, ebsVal bool
 	for _, r := range parseSendcmdXML(sec["WSET"]) {
 		if v, ok := r.Fields["DualBandSync"]; ok {
-			b := v == "1"
-			res.DualBandSync = &b
+			hasDBS = true
+			dbsVal = (v == "1")
+		}
+	}
+	for _, r := range parseSendcmdXML(sec["MAPM"]) {
+		if v, ok := r.Fields["EnBandSteer"]; ok {
+			hasEBS = true
+			ebsVal = (v == "1")
+		}
+	}
+	if hasDBS || hasEBS {
+		eff := dbsVal
+		if hasDBS && hasEBS {
+			eff = dbsVal && ebsVal
+			res.BandSteerMismatch = (dbsVal != ebsVal)
+		} else if hasEBS {
+			eff = ebsVal
+		}
+		res.DualBandSync = &eff
+		if hasEBS {
+			eb := ebsVal
+			res.BandSteerEnable = &eb
 		}
 	}
 
@@ -2161,14 +2237,55 @@ func (rc *RouterController) handleStatus(w http.ResponseWriter, r *http.Request)
 
 func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Request) {
 	auth := rc.getAuth()
-	weCfg, weCfgErr := rc.weExec("sendcmd 1 DB p WLANCfg")
-	iwOut, _ := rc.weExec("iwconfig")
+	rawWE, weCfgErr := rc.weExec(`sendcmd 1 DB p WLANCfg; echo "@@SEC:IWCFG@@"; iwconfig; echo "@@SEC:WSSID@@"; wlandiagcli show ssidinfo 2>/dev/null`)
+	weCfg := rawWE
+	iwOut := ""
+	wssidRaw := ""
+	if p1 := strings.SplitN(rawWE, "@@SEC:IWCFG@@", 2); len(p1) == 2 {
+		weCfg = p1[0]
+		if p2 := strings.SplitN(p1[1], "@@SEC:WSSID@@", 2); len(p2) == 2 {
+			iwOut = p2[0]
+			wssidRaw = p2[1]
+		} else {
+			iwOut = p1[1]
+		}
+	}
 	iwESSIDs := parseIWConfigESSIDs(iwOut)
+	wcfgRows := parseSendcmdXML(weCfg)
+	wssidMap := parseWlandDiagSSIDInfo(wssidRaw)
+	if len(wssidMap) > 0 {
+		var driftCands []weSSIDDriftCandidate
+		for _, row := range wcfgRows {
+			ifn := row.Fields["IfName"]
+			vn := row.Fields["ViewName"]
+			en := row.Fields["Enable"] == "1"
+			dbS := wssidMap[vn]
+			if !en || dbS == "" || iwESSIDs[ifn] == "" || dbS == iwESSIDs[ifn] {
+				continue
+			}
+			entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault("we", row.No)]
+			hasPendMatch := hasEntry && strings.TrimSpace(entry.ESSID) == dbS
+			driftCands = append(driftCands, weSSIDDriftCandidate{
+				Row:        row.No,
+				ViewName:   vn,
+				IfName:     ifn,
+				Enable:     en,
+				DBESSID:    dbS,
+				LiveESSID:  iwESSIDs[ifn],
+				HasPending: hasPendMatch,
+			})
+		}
+		if len(driftCands) > 0 {
+			if freshIW := rc.autoSyncWEDriftedSSIDs(driftCands); len(freshIW) > 0 {
+				iwESSIDs = freshIW
+			}
+		}
+	}
 
 	apBand := make(map[string]string)
 	ssidLabels := make([]string, 0)
 	ssidsOK := (weCfgErr == nil)
-	for _, row := range parseSendcmdXML(weCfg) {
+	for _, row := range wcfgRows {
 		ifn := row.Fields["IfName"]
 		vn := row.Fields["ViewName"]
 		if vn == "" {
@@ -2180,8 +2297,14 @@ func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Req
 		}
 		apBand[vn] = band
 		if row.Fields["Enable"] == "1" {
+			dbESSID := row.Fields["ESSID"]
+			if dbESSID == "" || isMaskedStars(dbESSID) {
+				if realDB := wssidMap[vn]; realDB != "" {
+					dbESSID = realDB
+				}
+			}
 			entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault("we", row.No)]
-			name, _, _, clearCache := reconcileESSIDVault(row.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+			name, _, _, clearCache := reconcileESSIDVault(dbESSID, iwESSIDs[ifn], entry, hasEntry)
 			if clearCache {
 				rc.deletePendingSSID("we", row.No)
 			}
@@ -2424,12 +2547,27 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 			}
 		} else if target == "vf" {
 			vfCards := vfAffectedCardsVault(changes)
-			if len(vfCards) > 0 {
+			if len(vfCards) > 0 || vfNeedsMultiAPReloadVault(changes) {
 				var failedCards []int
 				liveApplied, _, failedCards = rc.applyVFChangesLive(changes)
 				var liveAfter map[int]string
 				if hasESSIDUpdate && liveApplied {
-					liveAfter = rc.captureLiveESSIDByRow("vf")
+					for try := 0; try < 4; try++ {
+						liveAfter = rc.captureLiveESSIDByRow("vf")
+						allMatched := true
+						for _, u := range req.Updates {
+							if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isMaskedStars(u.Val) {
+								if liveAfter[u.Row] != strings.TrimSpace(u.Val) {
+									allMatched = false
+									break
+								}
+							}
+						}
+						if allMatched {
+							break
+						}
+						time.Sleep(750 * time.Millisecond)
+					}
 				}
 				disRows := vfBatchDisabledRowsVault(changes)
 				for _, u := range req.Updates {

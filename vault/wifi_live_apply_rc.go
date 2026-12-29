@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -122,20 +123,129 @@ func (rc *RouterController) execWELivePlanSerialized(cmds []string) (string, err
 
 func (rc *RouterController) applyVFChangesLive(changes []wifiDBChange) (allOK bool, applied []int, failed []int) {
 	cards := vfAffectedCardsVault(changes)
-	if len(cards) == 0 {
+	needMap := vfNeedsMultiAPReloadVault(changes)
+	if len(cards) == 0 && !needMap {
 		return false, nil, nil
 	}
-	script := buildVFApplyCardsScript(cards)
+	script := buildVFApplyScript(cards, needMap)
 	if script == "" {
 		return false, nil, nil
 	}
 	vaultWiFiApplyMu.Lock()
 	defer vaultWiFiApplyMu.Unlock()
-	timeout := time.Duration(len(cards)*26+8) * time.Second
+	timeout := time.Duration(len(cards)*26+10) * time.Second
 	out, err := rc.execTarget("vf", script, timeout)
 	if err != nil && out == "" {
 		return false, nil, cards
 	}
+	if len(cards) == 0 {
+		return strings.Contains(out, "VF_MAP_OK"), nil, nil
+	}
 	applied, failed = parseVFApplyScriptResults(out, cards)
 	return len(applied) > 0 && len(failed) == 0, applied, failed
+}
+
+var (
+	weAutoSyncMu       sync.Mutex
+	weAutoSyncRunning  bool
+	weSSIDAutoSyncLast = make(map[int]time.Time)
+)
+
+// autoSyncWEDriftedSSIDs reconciles WE live Wi-Fi radio ESSIDs with the unmasked DB
+// when the official WE Web UI updates DB (e.g. reverting DOCARA6 -> DOCARA) while
+// csp_wlan_config's stale in-RAM cache skips applying the change to the chip.
+// Guarded by single-flight lock, 20s per-row cooldown, 1.2s re-verification wait,
+// and buildWELiveWiFiPlan's WPA2 encryption protections.
+func (rc *RouterController) autoSyncWEDriftedSSIDs(candidates []weSSIDDriftCandidate) map[string]string {
+	initial := buildWESSIDAutoSyncChanges(candidates)
+	if len(initial) == 0 {
+		return nil
+	}
+
+	now := time.Now()
+	weAutoSyncMu.Lock()
+	if weAutoSyncRunning {
+		weAutoSyncMu.Unlock()
+		return nil
+	}
+	var eligible []weSSIDDriftCandidate
+	for _, c := range candidates {
+		if len(buildWESSIDAutoSyncChanges([]weSSIDDriftCandidate{c})) == 0 {
+			continue
+		}
+		if last, ok := weSSIDAutoSyncLast[c.Row]; ok && now.Sub(last) < 20*time.Second {
+			continue
+		}
+		eligible = append(eligible, c)
+	}
+	if len(eligible) == 0 {
+		weAutoSyncMu.Unlock()
+		return nil
+	}
+	weAutoSyncRunning = true
+	weAutoSyncMu.Unlock()
+	defer func() {
+		weAutoSyncMu.Lock()
+		weAutoSyncRunning = false
+		weAutoSyncMu.Unlock()
+	}()
+
+	// Allow any in-flight WE Web UI Apply (~1.6s in csp_wlan_config) to finish before intervening.
+	time.Sleep(1200 * time.Millisecond)
+
+	freshStates := rc.captureWELiveRowStates()
+	if len(freshStates) == 0 {
+		return nil
+	}
+	wssidRaw, err := rc.weExecTimeout("wlandiagcli show ssidinfo", 6*time.Second)
+	if err != nil || wssidRaw == "" {
+		return nil
+	}
+	freshWSSID := parseWlandDiagSSIDInfo(wssidRaw)
+
+	var verified []weSSIDDriftCandidate
+	for _, c := range eligible {
+		st, ok := freshStates[c.Row]
+		if !ok || !st.IsUp || st.LiveESSID == "" {
+			continue
+		}
+		dbS := strings.TrimSpace(freshWSSID[c.ViewName])
+		if dbS == "" || dbS == st.LiveESSID {
+			continue
+		}
+		verified = append(verified, weSSIDDriftCandidate{
+			Row:       c.Row,
+			ViewName:  c.ViewName,
+			IfName:    st.IfName,
+			Enable:    true,
+			DBESSID:   dbS,
+			LiveESSID: st.LiveESSID,
+		})
+	}
+	changes := buildWESSIDAutoSyncChanges(verified)
+	if len(changes) == 0 {
+		return nil
+	}
+
+	attemptTime := time.Now()
+	weAutoSyncMu.Lock()
+	for _, ch := range changes {
+		weSSIDAutoSyncLast[ch.Row] = attemptTime
+	}
+	weAutoSyncMu.Unlock()
+
+	cachedPass := rc.resolveWEPasswordsForRows(changes, freshStates)
+	plan := buildWELiveWiFiPlan(changes, freshStates, cachedPass)
+	if len(plan.Cmds) == 0 {
+		return nil
+	}
+	if _, err := rc.execWELivePlanSerialized(plan.Cmds); err != nil {
+		log.Printf("WE Wi-Fi Auto-Sync failed: %v", err)
+		return nil
+	}
+	log.Printf("WE Wi-Fi Auto-Sync: reconciled %d drifted SSID(s) with router DB", len(changes))
+	if iwOut, ierr := rc.weExecTimeout("iwconfig", 6*time.Second); ierr == nil && iwOut != "" {
+		return parseIWConfigESSIDs(iwOut)
+	}
+	return nil
 }

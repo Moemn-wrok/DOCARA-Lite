@@ -141,7 +141,7 @@ func (p *Portal) isBypassMACLocked(mac string) bool {
 }
 
 func (p *Portal) enforceSharedLimitLocked(uname, excludeIP string, upMap, dnMap map[string]uint64) {
-	ucfg, ok := p.usersCfg[uname]
+	ucfg, _, _, _, ok := p.lookupAccountLocked(uname)
 	if !ok || ucfg.SharedUsers <= 0 {
 		return
 	}
@@ -242,8 +242,12 @@ func (p *Portal) tryHTTPCookieLogin(w http.ResponseWriter, r *http.Request, ip s
 		return false
 	}
 
+	if p.isBlockedMACLocked(macUp) {
+		p.mu.Unlock()
+		return false
+	}
 	uname := matched.Username
-	ucfg, ok := p.usersCfg[uname]
+	ucfg, _, _, isVoucher, ok := p.lookupAccountLocked(uname)
 	if !ok {
 		p.eraseCookiesByUserLocked(uname)
 		p.markStateDirtyLocked(false)
@@ -255,8 +259,7 @@ func (p *Portal) tryHTTPCookieLogin(w http.ResponseWriter, r *http.Request, ip s
 		p.mu.Unlock()
 		return false
 	}
-	ust := p.state.Users[uname]
-	if ust == nil || ust.UsedBytes >= ust.QuotaBytes {
+	if p.isAccountQuotaExhaustedLocked(uname) {
 		p.mu.Unlock()
 		return false
 	}
@@ -283,7 +286,9 @@ func (p *Portal) tryHTTPCookieLogin(w http.ResponseWriter, r *http.Request, ip s
 
 	p.drainFW()
 	setHotspotHTTPCookie(w, newTok)
-	p.triggerPinUpdate()
+	if !isVoucher {
+		p.triggerPinUpdate()
+	}
 	log.Printf("HTTP-Cookie auto-login: user=%s dev=%s ip=%s mac=%s", sess.Username, sess.DeviceName, sess.IP, sess.MAC)
 	return true
 }
@@ -357,6 +362,7 @@ func (p *Portal) keepaliveLoop() {
 
 		var flushedIPs []string
 		changed := false
+		regChanged := false // keepalive-pin
 		needCounters := false
 		for _, res := range results {
 			if !res.alive {
@@ -387,6 +393,11 @@ func (p *Portal) keepaliveLoop() {
 				idleSec := int(checkTime.Sub(curSess.LastSeen).Seconds())
 				uname := curSess.Username
 				devName := curSess.DeviceName
+				if _, isReg := p.usersCfg[uname]; isReg { // keepalive-pin
+					regChanged = true
+				} else {
+					p.markVouchersDirtyLocked(false)
+				}
 				p.endSessionLocked(res.ip, "keepalive timeout", true, upMap, dnMap)
 				flushedIPs = append(flushedIPs, res.ip)
 				changed = true
@@ -395,7 +406,9 @@ func (p *Portal) keepaliveLoop() {
 			}
 		}
 		if changed {
-			p.markMTDirtyLocked(false, false)
+			if regChanged {
+				p.markMTDirtyLocked(false, false)
+			}
 			p.markStateDirtyLocked(true)
 		}
 		p.mu.Unlock()
@@ -404,7 +417,7 @@ func (p *Portal) keepaliveLoop() {
 		for _, ip := range flushedIPs {
 			flushARP(ip, lanIface)
 		}
-		if changed {
+		if regChanged {
 			p.triggerPinUpdate()
 		}
 	}
@@ -507,7 +520,7 @@ func (p *Portal) macCookieAutoLoginLoop() {
 					handledMAC[ae.mac] = true
 					continue
 				}
-				ucfg, exists := p.usersCfg[ck.Username]
+				ucfg, _, _, _, exists := p.lookupAccountLocked(ck.Username) // arp1
 				if !exists {
 					delete(p.state.Cookies, ae.mac)
 					p.stateDirty = true
@@ -518,8 +531,7 @@ func (p *Portal) macCookieAutoLoginLoop() {
 					handledMAC[ae.mac] = true
 					continue
 				}
-				ust := p.state.Users[ck.Username]
-				if ust == nil || ust.UsedBytes >= ust.QuotaBytes {
+				if p.isAccountQuotaExhaustedLocked(ck.Username) {
 					handledMAC[ae.mac] = true
 					continue
 				}
@@ -570,6 +582,7 @@ func (p *Portal) macCookieAutoLoginLoop() {
 		upMap, dnMap := p.readAcctCounters()
 
 		loggedInAny := false
+		regLoggedIn := false // maccookie-pin
 		p.mu.Lock()
 		now, _ = p.nowUTCLocked()
 		saneClock = isClockSane(now)
@@ -577,19 +590,18 @@ func (p *Portal) macCookieAutoLoginLoop() {
 			if _, active := p.sessions[ae.ip]; active {
 				continue
 			}
-			if p.isBypassMACLocked(ae.mac) {
+			if p.isBypassMACLocked(ae.mac) || p.isBlockedMACLocked(ae.mac) {
 				continue
 			}
 			ck, ok := p.state.Cookies[ae.mac]
 			if !ok || ck == nil || (saneClock && !ck.ExpiresAt.IsZero() && now.After(ck.ExpiresAt)) {
 				continue
 			}
-			ucfg, exists := p.usersCfg[ck.Username]
+			ucfg, _, _, _, exists := p.lookupAccountLocked(ck.Username) // arp2
 			if !exists || ucfg.Disabled {
 				continue
 			}
-			ust := p.state.Users[ck.Username]
-			if ust == nil || ust.UsedBytes >= ust.QuotaBytes {
+			if p.isAccountQuotaExhaustedLocked(ck.Username) {
 				continue
 			}
 			if expired, _, _, _, _ := p.getUserExpiryInfoLocked(ck.Username); expired {
@@ -606,6 +618,9 @@ func (p *Portal) macCookieAutoLoginLoop() {
 			ck.ExpiresAt = computeCookieExpiry(now, ck.ExpiresAt)
 			ck.DeviceName = sess.DeviceName
 			loggedInAny = true
+			if _, isReg := p.usersCfg[ck.Username]; isReg { // maccookie-pin
+				regLoggedIn = true
+			}
 			log.Printf("MAC-Cookie auto-login: user=%s dev=%s ip=%s mac=%s",
 				sess.Username, sess.DeviceName, sess.IP, sess.MAC)
 		}
@@ -615,7 +630,7 @@ func (p *Portal) macCookieAutoLoginLoop() {
 		p.mu.Unlock()
 
 		p.drainFW()
-		if loggedInAny {
+		if regLoggedIn {
 			p.triggerPinUpdate()
 		}
 	}

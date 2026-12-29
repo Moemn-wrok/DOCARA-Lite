@@ -60,6 +60,7 @@ type AppConfig struct {
 	AutoSyncMikrotik    *bool             `json:"auto_sync_mikrotik"`
 	EventLogSaveEnabled *bool             `json:"event_log_save_enabled,omitempty"`
 	EventLogSaveMin     int               `json:"event_log_save_min,omitempty"`
+	EventLogMaxRAM      int               `json:"event_log_max_ram,omitempty"`
 	AdminUser           string            `json:"admin_user"`
 	AdminPass           string            `json:"admin_pass"`
 	TelegramToken       string            `json:"telegram_token"`
@@ -70,6 +71,7 @@ type AppConfig struct {
 	VFLedOff            bool              `json:"vf_led_off,omitempty"`
 	WELedOff            bool              `json:"we_led_off,omitempty"`
 	BypassMACs          []string          `json:"bypass_macs"`
+	BlockedMACs         []string          `json:"blocked_macs,omitempty"`
 	DeviceNames         map[string]string `json:"device_names"`
 	Users               []UserConfig      `json:"users"`
 }
@@ -143,6 +145,7 @@ type Portal struct {
 	fwMu            sync.Mutex
 	saveMu          sync.Mutex
 	eventsSaveMu    sync.Mutex
+	vouchersSaveMu  sync.Mutex
 	cfgPath         string
 	logPath         string
 	cfg             AppConfig
@@ -155,10 +158,15 @@ type Portal struct {
 	vaultOK         bool
 	stateDirty      bool
 	cfgDirty        bool
+	vouchersDirty   bool
 	mtDirty         bool
 	mtForceBoth     bool
 	saveCh          chan struct{}
 	usersCfg        map[string]UserConfig
+	vouchers        map[string]*Voucher
+	voucherOrder    []string
+	vouchersVer     int64
+	vouchersSavedAt string
 	state           PersistentState
 	sessions        map[string]*Session       // key: IP
 	logoutReceipts  map[string]*LogoutReceipt // key: IP
@@ -228,7 +236,7 @@ type Portal struct {
 }
 
 const (
-	appVersion    = "v7.4.0-public"
+	appVersion    = "v7.5.0-public"
 	mbBytes       = 1000 * 1000
 	gbBytes       = 1000 * 1000 * 1000
 	soOriginalDst = 80
@@ -320,6 +328,10 @@ func getLANSubnet24(routerIP string) string {
 	return fmt.Sprintf("%d.%d.%d.0/24", ip[0], ip[1], ip[2])
 }
 
+func (p *Portal) isBlockedMACLocked(mac string) bool {
+	return containsMACInList(p.cfg.BlockedMACs, mac)
+}
+
 func isPSUser(uname string, ucfg UserConfig) bool {
 	return ucfg.VPNLock || strings.HasSuffix(uname, "2")
 }
@@ -343,9 +355,37 @@ func (p *Portal) isClockValidForExpiryLocked() (time.Time, bool) {
 
 // Returns: expired, remSec (-1 if waiting NTP), expiresAtUnix, pendingFirstLogin, clockReady
 func (p *Portal) getUserExpiryInfoLocked(uname string) (bool, int64, int64, bool, bool) {
+	now, clockOK := p.isClockValidForExpiryLocked()
+	if p.vouchers != nil {
+		if v, ok := p.vouchers[uname]; ok && v != nil {
+			if v.ExpiresAt > 0 {
+				if !clockOK {
+					return false, -1, v.ExpiresAt, false, false
+				}
+				rem := v.ExpiresAt - now.Unix()
+				if rem <= 0 {
+					return true, 0, v.ExpiresAt, false, true
+				}
+				return false, rem, v.ExpiresAt, false, true
+			}
+			if v.DurationSec > 0 {
+				if v.StartOnFirstLogin {
+					return false, v.DurationSec, 0, true, clockOK
+				}
+				if clockOK {
+					v.ActivatedAt = now.Unix()
+					v.ExpiresAt = now.Unix() + v.DurationSec
+					p.vouchersDirty = true
+					return false, v.DurationSec, v.ExpiresAt, false, true
+				}
+				return false, v.DurationSec, 0, false, clockOK
+			}
+			return false, 0, 0, false, clockOK
+		}
+	}
+
 	ucfg := p.usersCfg[uname]
 	ust := p.state.Users[uname]
-	now, clockOK := p.isClockValidForExpiryLocked()
 
 	if ust != nil && ust.ExpiresAt > 0 {
 		if !clockOK {
@@ -375,6 +415,32 @@ func (p *Portal) getUserExpiryInfoLocked(uname string) (bool, int64, int64, bool
 }
 
 func (p *Portal) activateUserExpiryOnLoginLocked(uname string) {
+	if p.vouchers != nil {
+		if v, ok := p.vouchers[uname]; ok && v != nil {
+			if v.DurationSec <= 0 || v.ExpiresAt > 0 {
+				if v.ActivatedAt == 0 {
+					if now, okClk := p.isClockValidForExpiryLocked(); okClk {
+						v.ActivatedAt = now.Unix()
+						p.vouchersDirty = true
+					}
+				}
+				return
+			}
+			now, clockOK := p.isClockValidForExpiryLocked()
+			if !clockOK {
+				return
+			}
+			v.ActivatedAt = now.Unix()
+			v.ExpiresAt = now.Unix() + v.DurationSec
+			p.vouchersDirty = true
+			expCairo := toCairo(time.Unix(v.ExpiresAt, 0).UTC()).Format("2006-01-02 15:04")
+			p.logEventLocked("vf", "portal", "info",
+				fmt.Sprintf("بدء عدّاد الصلاحية للكرت: %s", uname),
+				fmt.Sprintf("المدة: %s | ينتهي في: %s (القاهرة)", formatDurationCompact(v.DurationSec), expCairo))
+			return
+		}
+	}
+
 	ucfg, ok := p.usersCfg[uname]
 	if !ok || ucfg.DurationSec <= 0 {
 		return
@@ -684,6 +750,7 @@ func main() {
 	if cfg.EventLogSaveMin <= 0 {
 		cfg.EventLogSaveMin = 15
 	}
+	cfg.EventLogMaxRAM = clampEventLogMaxRAM(cfg.EventLogMaxRAM)
 	if cfg.AdminUser == "" {
 		cfg.AdminUser = "admin"
 	}
@@ -722,6 +789,7 @@ func main() {
 		otaClient:       newLANHTTPClient(120 * time.Second),
 		saveCh:          make(chan struct{}, 1),
 		usersCfg:        make(map[string]UserConfig),
+		vouchers:        make(map[string]*Voucher),
 		sessions:        make(map[string]*Session),
 		logoutReceipts:  make(map[string]*LogoutReceipt),
 		userBaseUsed:    make(map[string]uint64),
@@ -810,6 +878,7 @@ func main() {
 	p.initDeviceNames()
 	p.syncDHCPHostnamesFromVault()
 	p.loadEventsFromVault()
+	p.loadVouchersFromVault()
 	p.loadState()
 
 	p.logEvent("vf", "portal", "ok",
@@ -861,8 +930,12 @@ func main() {
 	mux.HandleFunc("/admin/api/user/extend", p.handleAdminUserExtend)
 	mux.HandleFunc("/admin/api/user/reset", p.handleAdminUserReset)
 	mux.HandleFunc("/admin/api/user/delete", p.handleAdminUserDelete)
+	mux.HandleFunc("/admin/api/vouchers", p.handleAdminVouchersList)
+	mux.HandleFunc("/admin/api/vouchers/generate", p.handleAdminVouchersGenerate)
+	mux.HandleFunc("/admin/api/vouchers/action", p.handleAdminVouchersAction)
 	mux.HandleFunc("/admin/api/kick", p.handleAdminKick)
 	mux.HandleFunc("/admin/api/bypass", p.handleAdminBypass)
+	mux.HandleFunc("/admin/api/block", p.handleAdminBlock)
 	mux.HandleFunc("/admin/api/device", p.handleAdminDeviceName)
 	mux.HandleFunc("/admin/api/dhcp", p.handleAdminDHCPGet)
 	mux.HandleFunc("/admin/api/dhcp/config", p.handleAdminDHCPConfig)
@@ -1000,6 +1073,7 @@ func main() {
 	}
 
 	p.flushDirtySync(true)
+	_ = p.saveVouchersToVault(false)
 	_ = p.saveEventsToVault(false)
 	_ = os.Remove(*pidPath)
 	log.Println("Clean shutdown complete.")
@@ -1495,7 +1569,8 @@ func (p *Portal) flushDirtySync(forceAll bool) {
 	)
 
 	p.mu.Lock()
-	if !forceAll && !p.cfgDirty && !p.stateDirty && !p.mtDirty {
+	doVouchers := p.vouchersDirty || forceAll
+	if !forceAll && !p.cfgDirty && !p.stateDirty && !p.mtDirty && !p.vouchersDirty {
 		p.mu.Unlock()
 		return
 	}
@@ -1622,6 +1697,11 @@ func (p *Portal) flushDirtySync(forceAll bool) {
 				log.Printf("vault save state error: %v", err)
 				stateFailed = true
 			}
+		}
+	}
+	if doVouchers {
+		if err := p.saveVouchersToVault(forceAll); err != nil {
+			log.Printf("vault save vouchers error: %v", err)
 		}
 	}
 
@@ -1762,7 +1842,7 @@ func (p *Portal) loadState() {
 			p.stateDirty = true
 			continue
 		}
-		if _, ok := p.usersCfg[ck.Username]; !ok {
+		if !p.hasAccountLocked(ck.Username) {
 			delete(p.state.Cookies, m)
 			p.stateDirty = true
 		}
@@ -1873,17 +1953,60 @@ func (p *Portal) applySessionDeltaLocked(sess *Session, upMap, dnMap map[string]
 		sess.RateDnBps = float64(dDn) / rateEl
 	}
 
+	ust := p.state.Users[sess.Username]
+	if ust == nil {
+		if p.vouchers != nil {
+			if v, ok := p.vouchers[sess.Username]; ok && v != nil {
+				if dUp > 0 || dDn > 0 {
+					sess.LastSeen = now
+					p.vouchersDirty = true
+				}
+				if v.QuotaBytes == 0 {
+					sess.SessUp += dUp
+					sess.SessDn += dDn
+					v.UsedUpBytes += dUp
+					v.UsedDnBytes += dDn
+					v.UsedBytes += dUp + dDn
+					return false
+				}
+				if v.UsedBytes >= v.QuotaBytes {
+					return true
+				}
+				rem := v.QuotaBytes - v.UsedBytes
+				if dUp+dDn >= rem {
+					if dUp > rem {
+						dUp = rem
+						dDn = 0
+					} else {
+						dDn = rem - dUp
+					}
+					sess.SessUp += dUp
+					sess.SessDn += dDn
+					v.UsedUpBytes += dUp
+					v.UsedDnBytes += dDn
+					v.UsedBytes = v.QuotaBytes
+					return true
+				}
+				sess.SessUp += dUp
+				sess.SessDn += dDn
+				v.UsedUpBytes += dUp
+				v.UsedDnBytes += dDn
+				v.UsedBytes += dUp + dDn
+				return false
+			}
+		}
+		if dUp > 0 || dDn > 0 {
+			sess.LastSeen = now
+		}
+		sess.SessUp += dUp
+		sess.SessDn += dDn
+		return false
+	}
+
 	if dUp > 0 || dDn > 0 {
 		sess.LastSeen = now
 		p.stateDirty = true
 		p.mtDirty = true
-	}
-
-	ust := p.state.Users[sess.Username]
-	if ust == nil {
-		sess.SessUp += dUp
-		sess.SessDn += dDn
-		return false
 	}
 
 	if ust.UsedBytes >= ust.QuotaBytes {
@@ -1915,7 +2038,7 @@ func (p *Portal) applySessionDeltaLocked(sess *Session, upMap, dnMap map[string]
 }
 
 func (p *Portal) startSessionLocked(uname, ip, mac string) *Session {
-	ucfg := p.usersCfg[uname]
+	ucfg, usedBytesNow, _, _, _ := p.lookupAccountLocked(uname)
 	devName := p.resolveDeviceNameLocked(mac, uname)
 
 	activeCountBefore := 0
@@ -1925,9 +2048,7 @@ func (p *Portal) startSessionLocked(uname, ip, mac string) *Session {
 		}
 	}
 	if activeCountBefore == 0 {
-		if ust := p.state.Users[uname]; ust != nil {
-			p.userBaseUsed[uname] = ust.UsedBytes
-		}
+		p.userBaseUsed[uname] = usedBytesNow
 	}
 
 	p.activateUserExpiryOnLoginLocked(uname)
@@ -2004,14 +2125,10 @@ func (p *Portal) endSessionLocked(ip, cause string, sendAlert bool, upMap, dnMap
 		}
 	}
 
-	ust := p.state.Users[uname]
-	var totUsed, totQuota, rem uint64
-	if ust != nil {
-		totUsed = ust.UsedBytes
-		totQuota = ust.QuotaBytes
-		if totQuota > totUsed {
-			rem = totQuota - totUsed
-		}
+	_, totUsed, totQuota, _, hasAcc := p.lookupAccountLocked(uname)
+	var rem uint64
+	if hasAcc && totQuota > totUsed {
+		rem = totQuota - totUsed
 	}
 	devSess := sess.SessDn + sess.SessUp
 	allSess := devSess
@@ -2132,6 +2249,7 @@ func (p *Portal) accountingLoop() {
 
 		changed := false
 		if len(exhausted) > 0 {
+			hasRegularExhausted := false
 			for uname, cause := range exhausted {
 				var kickIPs []string
 				for ip, sess := range p.sessions {
@@ -2144,22 +2262,32 @@ func (p *Portal) accountingLoop() {
 					p.endSessionLocked(ip, cause, true, nil, nil)
 				}
 				log.Printf("Account stopped (%s) for %s: kicked %d device(s)", cause, uname, len(kickIPs))
+				if p.autoPurgeVoucherLocked(uname, cause) {
+					continue
+				}
+				if _, isReg := p.usersCfg[uname]; isReg {
+					hasRegularExhausted = true
+				}
 			}
-			p.markMTDirtyLocked(false, false)
+			if hasRegularExhausted { // acct-pin
+				p.markMTDirtyLocked(false, false)
+				changed = true
+			}
 			p.markStateDirtyLocked(true)
-			changed = true
 		}
+
+		p.sweepFinishedVouchersLocked()
 
 		nextInt := 2 * time.Second
 		for _, sess := range p.sessions {
 			if sess.VPNLock {
 				continue
 			}
-			ust := p.state.Users[sess.Username]
-			if ust == nil || ust.QuotaBytes <= ust.UsedBytes {
+			_, uBytes, qBytes, _, okAcc := p.lookupAccountLocked(sess.Username)
+			if !okAcc || qBytes == 0 || qBytes <= uBytes {
 				continue
 			}
-			rem := ust.QuotaBytes - ust.UsedBytes
+			rem := qBytes - uBytes
 			if rem <= 5*mbBytes {
 				nextInt = 250 * time.Millisecond
 				break

@@ -139,11 +139,11 @@ var loginTpl = template.Must(template.New("login").Parse(`<!doctype html>
 <p class="info {{if .Error}}alert{{end}}">{{if .Error}}{{.Error}}{{else}}Please log in to use DOCARA internet hotspot service{{end}}</p>
 <label class="fld">
   <svg class="ico" viewBox="0 0 24 24" fill="currentColor"><path d="M12 12c2.7 0 5-2.3 5-5s-2.3-5-5-5-5 2.3-5 5 2.3 5 5 5zm0 2c-3.3 0-10 1.7-10 5v3h20v-3c0-3.3-6.7-5-10-5z"/></svg>
-  <input name="username" type="text" value="{{.Username}}" placeholder="Username" required autofocus autocomplete="username">
+  <input name="username" type="text" value="{{.Username}}" placeholder="Username / Voucher Code" required autofocus autocomplete="username">
 </label>
 <label class="fld">
   <svg class="ico" viewBox="0 0 24 24" fill="currentColor"><path d="M18 8h-1V6c0-2.8-2.2-5-5-5S7 3.2 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.7 1.4-3.1 3.1-3.1s3.1 1.4 3.1 3.1v2z"/></svg>
-  <input name="password" type="password" placeholder="Password" required autocomplete="current-password">
+  <input name="password" type="password" placeholder="Password (optional for code-only voucher)" autocomplete="current-password">
 </label>
 <input type="submit" value="Connect">
 </form>
@@ -166,6 +166,9 @@ var statusTpl = template.Must(template.New("status").Parse(`<!doctype html>
   <td>
     <span class="main-val">🟢 {{.Username}}</span>
     <span id="devCountBadge" class="badge-online">{{.ActiveCount}} / {{.MaxDevices}} Dev</span>
+    <div id="voucherModeWrap" style="{{if not .IsVoucher}}display:none{{end}};margin-top:4px">
+      <span id="voucherModeBadge" class="badge-vpn" style="background:rgba(168,85,247,.22);color:#e9d5ff;border-color:rgba(192,132,252,.55)">🎟️ Voucher{{if .VoucherBatch}} • {{.VoucherBatch}}{{end}}</span>
+    </div>
     <span id="quotaModeSub" class="sub-line">{{if .IsPS}}🎮 PlayStation Quota (VPN Locked){{else}}🌐 Main Internet Quota{{end}}</span>
     <div id="vpnStatusWrap" style="{{if not .VPNLock}}display:none{{end}}">
       <span class="badge-vpn" id="vpnStatusBadge">🔒 SNI: {{if .LastSNI}}{{.LastSNI}}{{else}}Waiting VPN{{end}} (T:{{.ActiveTunnels}} B:{{.BlockedCount}})</span>
@@ -288,6 +291,13 @@ function applyData(d){
 
   document.getElementById('devName').textContent=d.device_name;
   document.getElementById('devCountBadge').textContent=d.active_count+' / '+d.max_devices+(d.active_count>1?' Devs':' Dev');
+  var vmw=document.getElementById('voucherModeWrap');
+  if(vmw){
+    vmw.style.display=d.is_voucher?'':'none';
+    if(d.is_voucher){
+      document.getElementById('voucherModeBadge').textContent='🎟️ Voucher'+(d.voucher_batch?(' • '+d.voucher_batch):'');
+    }
+  }
   document.getElementById('quotaModeSub').textContent=d.is_ps?'🎮 PlayStation Quota (VPN Locked)':'🌐 Main Internet Quota';
   var vw=document.getElementById('vpnStatusWrap');
   vw.style.display=d.vpn_lock?'':'none';
@@ -304,11 +314,19 @@ function applyData(d){
   document.getElementById('allSessSub').innerHTML=fmtDualFull(d.all_sess_bytes);
   document.getElementById('totUsedMain').innerHTML=fmtDualShort(d.tot_used_bytes);
   document.getElementById('totUsedSub').innerHTML=fmtDualFull(d.tot_used_bytes);
-  document.getElementById('startMain').innerHTML=fmtDualShort(d.tot_quota_bytes);
-  document.getElementById('startSub').innerHTML=fmtDualFull(d.tot_quota_bytes);
-  document.getElementById('remMain').innerHTML=fmtDualShort(d.rem_bytes);
-  document.getElementById('remSub').innerHTML=fmtDualFull(d.rem_bytes);
-  document.getElementById('qBarFill').style.width=d.rem_pct+'%';
+  if(d.tot_quota_bytes>0){
+    document.getElementById('startMain').innerHTML=fmtDualShort(d.tot_quota_bytes);
+    document.getElementById('startSub').innerHTML=fmtDualFull(d.tot_quota_bytes);
+    document.getElementById('remMain').innerHTML=fmtDualShort(d.rem_bytes);
+    document.getElementById('remSub').innerHTML=fmtDualFull(d.rem_bytes);
+    document.getElementById('qBarFill').style.width=d.rem_pct+'%';
+  }else{
+    document.getElementById('startMain').innerHTML='<span>∞ Unlimited Data</span>';
+    document.getElementById('startSub').textContent='Time-based voucher (no data cap)';
+    document.getElementById('remMain').innerHTML='<span>∞ Unlimited</span>';
+    document.getElementById('remSub').textContent='Tracked by remaining time';
+    document.getElementById('qBarFill').style.width='100%';
+  }
   if(d.devices&&d.devices.length>0){
     document.getElementById('multiDevRow').style.display='';
     document.getElementById('multiDevList').innerHTML=d.devices.map(function(x){
@@ -358,8 +376,16 @@ function setB(m,s,v){document.getElementById(m).innerHTML=dS(v);document.getElem
 setB('sM','sS',{{.DevSessBytes}});
 setB('aM','aS',{{.AllSessBytes}});
 setB('uM','uS',{{.TotUsedBytes}});
-setB('qM','qS',{{.TotQuotaBytes}});
-setB('rM','rS',{{.RemBytes}});
+var qVal={{.TotQuotaBytes}};
+if(qVal>0){
+  setB('qM','qS',qVal);
+  setB('rM','rS',{{.RemBytes}});
+}else{
+  document.getElementById('qM').innerHTML='<span>∞ Unlimited Data</span>';
+  document.getElementById('qS').textContent='Time-based voucher';
+  document.getElementById('rM').innerHTML='<span>∞ Unlimited</span>';
+  document.getElementById('rS').textContent='Time-based voucher';
+}
 </script></body></html>`))
 
 var adminLoginTpl = template.Must(template.New("admin_login").Parse(`<!DOCTYPE html>

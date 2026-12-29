@@ -133,3 +133,45 @@ func TestLiveWiFi_WEPSKRowViewNameAlignment(t *testing.T) {
 		t.Fatalf("missing aligned SSID/WPAPSK commands: %s", joined)
 	}
 }
+func TestWlandDiagSSIDInfo_ParseByViewNameNotRowNo(t *testing.T) {
+	sample := `<Row No="0"> <DM name="Band" val="2G"/> <DM name="ViewName" val="DEV.WIFI.AP1"/>  <DM name="ESSID" val="DOCARA"/> </Row>
+<Row No="4"> <DM name="Band" val="2G"/> <DM name="ViewName" val="DEV.WIFI.RADIO1.BSS1"/>  <DM name="ESSID" val="Netsphere2.4g"/> </Row>
+<Row No="5"> <DM name="Band" val="5G"/> <DM name="ViewName" val="DEV.WIFI.AP5"/>  <DM name="ESSID" val="DOCARA 5G"/> </Row>
+<Row No="6"> <DM name="Band" val="5G"/> <DM name="ViewName" val="DEV.WIFI.AP6"/>  <DM name="ESSID" val="******"/> </Row>`
+	m := parseWlandDiagSSIDInfo(sample)
+	if m["DEV.WIFI.AP1"] != "DOCARA" {
+		t.Fatalf("expected DEV.WIFI.AP1=DOCARA, got %q", m["DEV.WIFI.AP1"])
+	}
+	if m["DEV.WIFI.AP5"] != "DOCARA 5G" {
+		t.Fatalf("expected DEV.WIFI.AP5='DOCARA 5G', got %q", m["DEV.WIFI.AP5"])
+	}
+	if _, masked := m["DEV.WIFI.AP6"]; masked {
+		t.Fatalf("masked ESSID must be ignored")
+	}
+}
+
+func TestWESSIDAutoSync_DetectsDriftAndRespectsGuards(t *testing.T) {
+	cands := []weSSIDDriftCandidate{
+		{Row: 0, ViewName: "DEV.WIFI.AP1", IfName: "wlan0", Enable: true, DBESSID: "DOCARA", LiveESSID: "DOCARA"},
+		{Row: 4, ViewName: "DEV.WIFI.AP5", IfName: "wlan5", Enable: true, DBESSID: "DOCARA", LiveESSID: "DOCARA6"},
+		{Row: 5, ViewName: "DEV.WIFI.AP6", IfName: "wlan6", Enable: false, DBESSID: "SSID6", LiveESSID: "OLD6"},
+		{Row: 1, ViewName: "DEV.WIFI.AP2", IfName: "wlan1", Enable: true, DBESSID: "NEW2", LiveESSID: "OLD2", HasPending: true},
+	}
+	ch := buildWESSIDAutoSyncChanges(cands)
+	if len(ch) != 1 || ch[0].Row != 4 || ch[0].Val != "DOCARA" || ch[0].Key != "ESSID" {
+		t.Fatalf("expected only Row 4 -> DOCARA drift sync, got %+v", ch)
+	}
+}
+func TestLiveWiFi_VFMultiAPReloadScript(t *testing.T) {
+	if !vfNeedsMultiAPReloadVault([]wifiDBChange{{Table: "MultiAPMaster", Row: 0, Key: "EnBandSteer", Val: "0"}}) {
+		t.Fatalf("expected MultiAPMaster to trigger reloadcfg")
+	}
+	sc := buildVFApplyScript([]int{0, 1}, true)
+	if !strings.Contains(sc, "sendcmd multiapd.map.master reloadcfg") || strings.Contains(sc, "/dev/null") {
+		t.Fatalf("unexpected VF apply script: %s", sc)
+	}
+	scOnlyMap := buildVFApplyScript(nil, true)
+	if !strings.Contains(scOnlyMap, "VF_MAP_OK") || strings.Contains(scOnlyMap, "wlansetall") {
+		t.Fatalf("standalone reloadcfg script should not reset cards: %s", scOnlyMap)
+	}
+}

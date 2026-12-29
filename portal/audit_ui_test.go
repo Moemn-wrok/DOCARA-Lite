@@ -105,6 +105,11 @@ func TestAdminUI_RouterIsolationStructureAndGuards(t *testing.T) {
 		`id="r_hw_panel"`,
 		`id="r_ifaces_banner"`,
 		`id="ifcfgmodal"`,
+		`id="t_vouchers"`,
+		`id="vouchers_tb"`,
+		`id="set_ev_max_ram"`,
+		`id="ev_max_ram"`,
+		`id="blocked_mac_list"`,
 		`data-rsub="wifi"`,
 		`data-rsub="pon"`,
 		`data-rsub="leds_creds"`,
@@ -149,6 +154,10 @@ func TestAdminUI_RouterIsolationStructureAndGuards(t *testing.T) {
 		"function fmtDurationAr(sec){",
 		"if(silent && routerStatusInFlight) return;",
 		"async function applySeqMACs(){",
+		"async function generateVouchers(){",
+		"async function voucherBulkAction(action, disabledVal){",
+		"function printVouchers(){",
+		"async function blockMACAction(act, mac, devName){",
 	} {
 		if !strings.Contains(adminJSBlock, want) {
 			t.Fatalf("adminJSBlock missing %q", want)

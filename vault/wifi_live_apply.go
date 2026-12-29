@@ -102,23 +102,43 @@ func vfBatchDisabledRowsVault(changes []wifiDBChange) map[int]bool {
 	return res
 }
 
-func buildVFApplyCardsScript(cards []int) string {
-	if len(cards) == 0 {
-		return ""
+func vfNeedsMultiAPReloadVault(changes []wifiDBChange) bool {
+	for _, ch := range changes {
+		switch strings.ToLower(strings.TrimSpace(ch.Table)) {
+		case "wlansetting", "multiapmaster", "multiapdomain", "multiapcfg", "wlancfg":
+			return true
+		}
 	}
+	return false
+}
+
+func buildVFApplyCardsScript(cards []int) string {
+	return buildVFApplyScript(cards, false)
+}
+
+func buildVFApplyScript(cards []int, reloadMultiAP bool) string {
 	var cList []string
 	for _, c := range cards {
 		if c == 0 || c == 1 {
 			cList = append(cList, strconv.Itoa(c))
 		}
 	}
-	if len(cList) == 0 {
+	if len(cList) == 0 && !reloadMultiAP {
 		return ""
 	}
-	return fmt.Sprintf(
-		`N=/tmp/vf_live.err; : > "$N"; for c in %s; do i=0; while [ "$i" -lt 10 ]; do st=$(sendcmd 1 wlan_mgr status 2>"$N" | awk '/g_bConfigPidIdle/{print $3; exit}'); [ "$st" = "1" ] && break; sleep 1; i=$((i+1)); done; sendcmd 1 wlan_mgr wlansetall "$c" >"$N" 2>&1; sleep 3; t=3; st=""; while [ "$t" -lt 25 ]; do st=$(sendcmd 1 wlan_mgr status 2>"$N" | awk '/g_bConfigPidIdle/{print $3; exit}'); [ "$st" = "1" ] && break; sleep 1; t=$((t+1)); done; if [ "$st" = "1" ]; then echo "VF_APPLY_OK:$c"; else echo "VF_APPLY_BUSY:$c"; fi; done; rm -f "$N"`,
-		strings.Join(cList, " "),
-	)
+	var parts []string
+	parts = append(parts, `N=/tmp/vf_live.err; : > "$N"`)
+	if len(cList) > 0 {
+		parts = append(parts, fmt.Sprintf(
+			`for c in %s; do i=0; while [ "$i" -lt 10 ]; do st=$(sendcmd 1 wlan_mgr status 2>"$N" | awk '/g_bConfigPidIdle/{print $3; exit}'); [ "$st" = "1" ] && break; sleep 1; i=$((i+1)); done; sendcmd 1 wlan_mgr wlansetall "$c" >"$N" 2>&1; sleep 3; t=3; st=""; while [ "$t" -lt 25 ]; do st=$(sendcmd 1 wlan_mgr status 2>"$N" | awk '/g_bConfigPidIdle/{print $3; exit}'); [ "$st" = "1" ] && break; sleep 1; t=$((t+1)); done; if [ "$st" = "1" ]; then echo "VF_APPLY_OK:$c"; else echo "VF_APPLY_BUSY:$c"; fi; done`,
+			strings.Join(cList, " "),
+		))
+	}
+	if reloadMultiAP {
+		parts = append(parts, `if sendcmd multiapd.map.master reloadcfg >"$N" 2>&1; then echo "VF_MAP_OK"; else echo "VF_MAP_ERR"; fi`)
+	}
+	parts = append(parts, `rm -f "$N"`)
+	return strings.Join(parts, "; ")
 }
 
 func parseVFApplyScriptResults(out string, cards []int) (applied []int, failed []int) {
@@ -425,4 +445,81 @@ func buildWELiveWiFiPlan(changes []wifiDBChange, states map[int]weLiveRowState, 
 	}
 
 	return plan
+}
+
+type weSSIDDriftCandidate struct {
+	Row        int
+	ViewName   string
+	IfName     string
+	Enable     bool
+	DBESSID    string
+	LiveESSID  string
+	HasPending bool
+}
+
+func extractDiagDMVal(line, dmName string) string {
+	needle := `name="` + dmName + `"`
+	idx := strings.Index(line, needle)
+	if idx < 0 {
+		return ""
+	}
+	rest := line[idx+len(needle):]
+	vIdx := strings.Index(rest, `val="`)
+	if vIdx < 0 {
+		return ""
+	}
+	rest = rest[vIdx+5:]
+	endIdx := strings.IndexByte(rest, '"')
+	if endIdx < 0 {
+		return ""
+	}
+	return rest[:endIdx]
+}
+
+// parseWlandDiagSSIDInfo parses `wlandiagcli show ssidinfo` output on WE F670L,
+// mapping strictly by ViewName (e.g. "DEV.WIFI.AP5" -> "DOCARA") rather than Row No,
+// because wlandiagcli row numbering differs from WLANCfg row numbering.
+func parseWlandDiagSSIDInfo(raw string) map[string]string {
+	out := make(map[string]string)
+	for _, line := range strings.Split(raw, "\n") {
+		if !strings.Contains(line, `name="ViewName"`) || !strings.Contains(line, `name="ESSID"`) {
+			continue
+		}
+		vn := strings.TrimSpace(extractDiagDMVal(line, "ViewName"))
+		essid := strings.TrimSpace(extractDiagDMVal(line, "ESSID"))
+		if vn == "" || essid == "" || wifiLiveIsMasked(essid) {
+			continue
+		}
+		out[vn] = essid
+	}
+	return out
+}
+
+// buildWESSIDAutoSyncChanges returns WLANCfg ESSID updates for enabled WE interfaces
+// whose unmasked DB ESSID (from wlandiagcli) diverged from the live radio ESSID
+// (e.g. when WE Web UI reverted an SSID back to csp_wlan_config's stale RAM shadow).
+func buildWESSIDAutoSyncChanges(candidates []weSSIDDriftCandidate) []wifiDBChange {
+	var changes []wifiDBChange
+	seen := make(map[int]bool)
+	for _, c := range candidates {
+		if c.Row < 0 || c.Row > 9 || seen[c.Row] {
+			continue
+		}
+		if !c.Enable || c.HasPending {
+			continue
+		}
+		dbS := strings.TrimSpace(c.DBESSID)
+		liveS := strings.TrimSpace(c.LiveESSID)
+		if dbS == "" || wifiLiveIsMasked(dbS) || liveS == "" || dbS == liveS {
+			continue
+		}
+		seen[c.Row] = true
+		changes = append(changes, wifiDBChange{
+			Table: "WLANCfg",
+			Row:   c.Row,
+			Key:   "ESSID",
+			Val:   dbS,
+		})
+	}
+	return changes
 }

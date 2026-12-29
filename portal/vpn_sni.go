@@ -174,7 +174,7 @@ func (p *Portal) getUserBudgetLocked(uname string) *userQuotaBudget {
 
 func (p *Portal) syncUserBudgetLocked(uname string) {
 	b := p.getUserBudgetLocked(uname)
-	ust := p.state.Users[uname]
+	_, usedB, quotaB, isVouch, okAcc := p.lookupAccountLocked(uname)
 
 	var unaccounted uint64
 	for _, s := range p.sessions {
@@ -190,14 +190,18 @@ func (p *Portal) syncUserBudgetLocked(uname string) {
 	}
 
 	var rem int64
-	if ust != nil {
-		effUsed := ust.UsedBytes + unaccounted
-		if ust.QuotaBytes > effUsed {
-			diff := ust.QuotaBytes - effUsed
-			if diff > math.MaxInt64 {
-				rem = math.MaxInt64
-			} else {
-				rem = int64(diff)
+	if okAcc {
+		if isVouch && quotaB == 0 {
+			rem = math.MaxInt64
+		} else {
+			effUsed := usedB + unaccounted
+			if quotaB > effUsed {
+				diff := quotaB - effUsed
+				if diff > math.MaxInt64 {
+					rem = math.MaxInt64
+				} else {
+					rem = int64(diff)
+				}
 			}
 		}
 	}
@@ -322,7 +326,7 @@ func (p *Portal) getVPNLimiterLocked(uname string) *userRateLimiter {
 	lim, ok := p.vpnLimiters[uname]
 	if !ok {
 		lim = &userRateLimiter{}
-		if ucfg, exists := p.usersCfg[uname]; exists {
+		if ucfg, _, _, _, exists := p.lookupAccountLocked(uname); exists {
 			lim.dl.setRateMbps(ucfg.DownMbps)
 			lim.ul.setRateMbps(ucfg.UpMbps)
 		}

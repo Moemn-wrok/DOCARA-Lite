@@ -141,7 +141,7 @@ func (p *Portal) isBypassMACLocked(mac string) bool {
 }
 
 func (p *Portal) enforceSharedLimitLocked(uname, excludeIP string, upMap, dnMap map[string]uint64) {
-	ucfg, ok := p.usersCfg[uname]
+	ucfg, _, _, _, ok := p.lookupAccountLocked(uname)
 	if !ok || ucfg.SharedUsers <= 0 {
 		return
 	}
@@ -243,7 +243,7 @@ func (p *Portal) tryHTTPCookieLogin(w http.ResponseWriter, r *http.Request, ip s
 	}
 
 	uname := matched.Username
-	ucfg, ok := p.usersCfg[uname]
+	ucfg, _, _, _, ok := p.lookupAccountLocked(uname)
 	if !ok {
 		p.eraseCookiesByUserLocked(uname)
 		p.markStateDirtyLocked(false)
@@ -255,8 +255,7 @@ func (p *Portal) tryHTTPCookieLogin(w http.ResponseWriter, r *http.Request, ip s
 		p.mu.Unlock()
 		return false
 	}
-	ust := p.state.Users[uname]
-	if ust == nil || ust.UsedBytes >= ust.QuotaBytes {
+	if p.isAccountQuotaExhaustedLocked(uname) {
 		p.mu.Unlock()
 		return false
 	}
@@ -507,7 +506,7 @@ func (p *Portal) macCookieAutoLoginLoop() {
 					handledMAC[ae.mac] = true
 					continue
 				}
-				ucfg, exists := p.usersCfg[ck.Username]
+				ucfg, _, _, _, exists := p.lookupAccountLocked(ck.Username) // arp1
 				if !exists {
 					delete(p.state.Cookies, ae.mac)
 					p.stateDirty = true
@@ -518,8 +517,7 @@ func (p *Portal) macCookieAutoLoginLoop() {
 					handledMAC[ae.mac] = true
 					continue
 				}
-				ust := p.state.Users[ck.Username]
-				if ust == nil || ust.UsedBytes >= ust.QuotaBytes {
+				if p.isAccountQuotaExhaustedLocked(ck.Username) {
 					handledMAC[ae.mac] = true
 					continue
 				}
@@ -584,12 +582,11 @@ func (p *Portal) macCookieAutoLoginLoop() {
 			if !ok || ck == nil || (saneClock && !ck.ExpiresAt.IsZero() && now.After(ck.ExpiresAt)) {
 				continue
 			}
-			ucfg, exists := p.usersCfg[ck.Username]
+			ucfg, _, _, _, exists := p.lookupAccountLocked(ck.Username) // arp2
 			if !exists || ucfg.Disabled {
 				continue
 			}
-			ust := p.state.Users[ck.Username]
-			if ust == nil || ust.UsedBytes >= ust.QuotaBytes {
+			if p.isAccountQuotaExhaustedLocked(ck.Username) {
 				continue
 			}
 			if expired, _, _, _, _ := p.getUserExpiryInfoLocked(ck.Username); expired {

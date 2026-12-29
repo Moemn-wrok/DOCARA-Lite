@@ -1037,10 +1037,15 @@ func (p *Portal) initQoS() {
 	for uname, ucfg := range p.usersCfg {
 		p.updateVPNLimiterLocked(uname, ucfg.DownMbps, ucfg.UpMbps)
 	}
+	for code, v := range p.vouchers {
+		if v != nil {
+			p.updateVPNLimiterLocked(code, v.DownMbps, v.UpMbps)
+		}
+	}
 }
 
 func (p *Portal) syncUserPolicyLocked(uname string, upMap, dnMap map[string]uint64) {
-	ucfg, ok := p.usersCfg[uname]
+	ucfg, _, _, _, ok := p.lookupAccountLocked(uname)
 	if !ok {
 		return
 	}
@@ -1122,12 +1127,12 @@ func (p *Portal) pruneStaleMaps(now time.Time) {
 		activeUsers[s.Username] = true
 	}
 	for u := range p.vpnLimiters {
-		if _, exists := p.usersCfg[u]; !exists && !activeUsers[u] {
+		if !p.hasAccountLocked(u) && !activeUsers[u] {
 			delete(p.vpnLimiters, u)
 		}
 	}
 	for u := range p.userBudgets {
-		if _, exists := p.usersCfg[u]; !exists && !activeUsers[u] {
+		if !p.hasAccountLocked(u) && !activeUsers[u] {
 			delete(p.userBudgets, u)
 		}
 	}

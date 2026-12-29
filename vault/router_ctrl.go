@@ -351,16 +351,28 @@ func (rc *RouterController) deletePendingSSID(target string, row int) {
 func reconcileESSIDVault(dbVal, iwVal string, entry PendingSSIDEntry, hasEntry bool) (essid, liveESSID string, pendingReboot, clearCache bool) {
 	d := strings.TrimSpace(dbVal)
 	live := strings.TrimSpace(iwVal)
+	want := strings.TrimSpace(entry.ESSID)
+	liveAt := strings.TrimSpace(entry.LiveAtApply)
+
 	if d != "" && !isMaskedStars(d) {
-		return d, live, (live != "" && d != live), hasEntry
+		if live == "" || d == live {
+			return d, live, false, hasEntry
+		}
+		if hasEntry && want == d {
+			return d, live, true, false
+		}
+		// Otherwise the live radio changed externally (e.g., Router Web UI): trust live and clear stale cache.
+		return live, live, false, hasEntry
 	}
 	if hasEntry {
-		want := strings.TrimSpace(entry.ESSID)
 		if want != "" && !isMaskedStars(want) {
 			if live != "" && live == want {
 				return live, live, false, true
 			}
-			if entry.LiveAtApply != "" && live != "" && live != entry.LiveAtApply {
+			if live != "" && liveAt != "" && live != liveAt {
+				return live, live, false, true
+			}
+			if live != "" && liveAt == "" && entry.UpdatedAt > 0 && time.Now().Unix()-entry.UpdatedAt > 15 {
 				return live, live, false, true
 			}
 			return want, live, (live != "" && want != live), false
@@ -2429,7 +2441,22 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 				liveApplied, _, failedCards = rc.applyVFChangesLive(changes)
 				var liveAfter map[int]string
 				if hasESSIDUpdate && liveApplied {
-					liveAfter = rc.captureLiveESSIDByRow("vf")
+					for try := 0; try < 4; try++ {
+						liveAfter = rc.captureLiveESSIDByRow("vf")
+						allMatched := true
+						for _, u := range req.Updates {
+							if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isMaskedStars(u.Val) {
+								if liveAfter[u.Row] != strings.TrimSpace(u.Val) {
+									allMatched = false
+									break
+								}
+							}
+						}
+						if allMatched {
+							break
+						}
+						time.Sleep(750 * time.Millisecond)
+					}
 				}
 				disRows := vfBatchDisabledRowsVault(changes)
 				for _, u := range req.Updates {

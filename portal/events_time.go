@@ -280,6 +280,14 @@ func (p *Portal) timeSyncLoop() {
 
 // --- Unified MikroTik-Style Event Log ---
 
+func (p *Portal) maxRamEventsLocked() int {
+	return clampEventLogMaxRAM(p.cfg.EventLogMaxRAM)
+}
+
+func (p *Portal) trimEventsLocked() {
+	p.events = trimEventEntriesCompact(p.events, p.maxRamEventsLocked())
+}
+
 func (p *Portal) logEvent(router, category, level, msg, detail string) {
 	p.mu.Lock()
 	p.logEventLocked(router, category, level, msg, detail)
@@ -308,9 +316,7 @@ func (p *Portal) logEventLocked(router, category, level, msg, detail string) {
 		Detail:     detail,
 	}
 	p.events = append(p.events, ev)
-	if len(p.events) > maxRamEvents {
-		p.events = p.events[len(p.events)-maxRamEvents:]
-	}
+	p.trimEventsLocked()
 	p.eventsDirty = true
 }
 
@@ -620,26 +626,30 @@ func pendingSSIDKey(target string, row int) string {
 	return fmt.Sprintf("%s:%d", strings.ToLower(strings.TrimSpace(target)), row)
 }
 
-func reconcileESSID(dbVal, iwVal string, entry PendingSSIDEntry, hasEntry bool) (essid, liveESSID string, pendingReboot, clearCache bool) {
-	d := strings.TrimSpace(dbVal)
-	live := strings.TrimSpace(iwVal)
-	if d != "" && !isStarsOnly(d) {
-		return d, live, (live != "" && d != live), hasEntry
+func mergeLocalMT7916SSIDs(iwMap map[string]string) map[string]string {
+	if iwMap == nil {
+		iwMap = make(map[string]string)
 	}
-	if hasEntry {
-		want := strings.TrimSpace(entry.ESSID)
-		if want != "" && !isStarsOnly(want) {
-			if live != "" && live == want {
-				return live, live, false, true
+	for _, spec := range []struct {
+		path string
+		is5G bool
+	}{
+		{"/var/tmp/mt7916.dbdc.b0.dat", false},
+		{"/var/tmp/mt7916.dbdc.b1.dat", true},
+	} {
+		if raw, err := os.ReadFile(spec.path); err == nil {
+			for ifn, name := range parseMT7916DatSSIDs(string(raw), spec.is5G) {
+				if iwMap[ifn] == "" && name != "" {
+					iwMap[ifn] = name
+				}
 			}
-			if entry.LiveAtApply != "" && live != "" && live != entry.LiveAtApply {
-				return live, live, false, true
-			}
-			return want, live, (live != "" && want != live), false
 		}
-		return live, live, false, true
 	}
-	return live, live, false, false
+	return iwMap
+}
+
+func reconcileESSID(dbVal, iwVal string, entry PendingSSIDEntry, hasEntry bool) (essid, liveESSID string, pendingReboot, clearCache bool) {
+	return reconcileESSIDPure(dbVal, iwVal, entry.ESSID, entry.LiveAtApply, entry.UpdatedAt, hasEntry, time.Now().Unix())
 }
 
 func (p *Portal) vaultSSIDCachePost(payload map[string]interface{}) {
@@ -802,7 +812,7 @@ func (p *Portal) readLocalVFWiFiClients() ([]WiFiClientSnap, []string, bool) {
 	var clearRows []int
 
 	iwOut, _ := runCmd("iwconfig")
-	iwESSIDs := parseLocalIWESSIDs(iwOut)
+	iwESSIDs := mergeLocalMT7916SSIDs(parseLocalIWESSIDs(iwOut))
 
 	ssidLabels := make([]string, 0)
 	ssidsOK := false
@@ -1483,7 +1493,7 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 	var clearRows []int
 
 	iwOut, _ := runCmd("iwconfig")
-	iwESSIDs := parseLocalIWESSIDs(iwOut)
+	iwESSIDs := mergeLocalMT7916SSIDs(parseLocalIWESSIDs(iwOut)) // status
 	pskCache := p.fetchPSKCacheFromVault()
 
 	wcfgRaw, _ := runCmd("sendcmd", "1", "DB", "p", "WLANCfg")

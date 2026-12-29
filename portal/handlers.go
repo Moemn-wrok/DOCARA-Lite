@@ -774,7 +774,9 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"we_time_synced":         p.weTimeSynced,
 		"event_log_save_enabled": evSaveEn,
 		"event_log_save_min":     p.cfg.EventLogSaveMin,
+		"event_log_max_ram":      p.maxRamEventsLocked(),
 		"events_count":           len(p.events),
+		"vouchers_count":         len(p.vouchers),
 		"wifi_clients":           p.getSortedWiFiClientsLocked(),
 		"vf_ssids":               p.vfSSIDNames,
 		"we_ssids":               p.weSSIDNames,
@@ -968,6 +970,11 @@ func (p *Portal) handleAdminUserSave(w http.ResponseWriter, r *http.Request) {
 
 	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
+	if _, vMatch := p.findVoucherLocked(req.Username); vMatch != "" {
+		p.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "يوجد كرت (Voucher) بنفس هذا الاسم بالفعل — اختر اسماً آخر أو احذف الكرت أولاً"})
+		return
+	}
 	oldCfg, existed := p.usersCfg[req.Username]
 	if mode == "create" {
 		if existingKey, dup := p.findUserKeyCILocked(req.Username); dup {
@@ -1862,6 +1869,7 @@ func (p *Portal) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 		AutoSync            *bool   `json:"auto_sync"`
 		EventLogSaveEnabled *bool   `json:"event_log_save_enabled"`
 		EventLogSaveMin     *int    `json:"event_log_save_min"`
+		EventLogMaxRAM      *int    `json:"event_log_max_ram"`
 		PinIntervalSec      int     `json:"pin_interval_sec"`
 		KeepaliveTimeoutSec *int    `json:"keepalive_timeout_sec"`
 		TelegramPingEnabled *bool   `json:"telegram_ping_enabled"`
@@ -1946,6 +1954,15 @@ func (p *Portal) handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.EventLogSaveMin != nil && *req.EventLogSaveMin >= 1 && *req.EventLogSaveMin <= 1440 {
 		p.cfg.EventLogSaveMin = *req.EventLogSaveMin
+	}
+	if req.EventLogMaxRAM != nil {
+		if *req.EventLogMaxRAM < minEventLogMaxRAM || *req.EventLogMaxRAM > maxEventLogMaxRAM {
+			p.mu.Unlock()
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("الحد الأقصى لسجل الأحداث في الرام يجب أن يكون بين %d و %d", minEventLogMaxRAM, maxEventLogMaxRAM)})
+			return
+		}
+		p.cfg.EventLogMaxRAM = *req.EventLogMaxRAM
+		p.trimEventsLocked()
 	}
 	if req.PinIntervalSec >= 15 && req.PinIntervalSec <= 3600 {
 		p.cfg.PinIntervalSec = req.PinIntervalSec
@@ -2056,6 +2073,7 @@ func (p *Portal) handleAdminConfigInspect(w http.ResponseWriter, r *http.Request
 			{"key": "auto_sync_mikrotik", "val": strconv.FormatBool(autoSync), "editable": true, "type": "bool", "level": "green"},
 			{"key": "event_log_save_enabled", "val": strconv.FormatBool(evSave), "editable": true, "type": "bool", "level": "green"},
 			{"key": "event_log_save_min", "val": strconv.Itoa(p.cfg.EventLogSaveMin), "editable": true, "type": "int", "level": "green"},
+			{"key": "event_log_max_ram", "val": strconv.Itoa(p.maxRamEventsLocked()), "editable": false, "type": "int", "level": "green"},
 			{"key": "pin_interval_sec", "val": strconv.Itoa(p.cfg.PinIntervalSec), "editable": true, "type": "int", "level": "green"},
 			{"key": "keepalive_timeout_sec", "val": strconv.Itoa(p.cfg.KeepaliveTimeoutSec), "editable": true, "type": "int", "level": "yellow"},
 			{"key": "telegram_ping_enabled", "val": strconv.FormatBool(p.isPingEnabledLocked()), "editable": true, "type": "bool", "level": "green"},
@@ -2223,6 +2241,7 @@ func (p *Portal) handleAdminExportCleanConfig(w http.ResponseWriter, r *http.Req
 		AutoSyncMikrotik:    boolPtr(autoSyncVal),
 		EventLogSaveEnabled: boolPtr(evSaveVal),
 		EventLogSaveMin:     p.cfg.EventLogSaveMin,
+		EventLogMaxRAM:      p.maxRamEventsLocked(),
 		AdminUser:           "admin",
 		AdminPass:           "admin123",
 		TelegramToken:       "",
@@ -2291,6 +2310,7 @@ func (p *Portal) handleAdminEvents(w http.ResponseWriter, r *http.Request) {
 		"we_time_synced": p.weTimeSynced,
 		"save_enabled":   evSaveEn,
 		"save_min":       p.cfg.EventLogSaveMin,
+		"max_ram":        p.maxRamEventsLocked(),
 	}
 	p.mu.Unlock()
 
@@ -2305,6 +2325,7 @@ func (p *Portal) handleAdminEventsAction(w http.ResponseWriter, r *http.Request)
 		Action      string `json:"action"`
 		Enabled     bool   `json:"enabled"`
 		IntervalMin int    `json:"interval_min"`
+		MaxRAM      int    `json:"max_ram"`
 	}
 	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات غير صالحة"})
@@ -2341,8 +2362,12 @@ func (p *Portal) handleAdminEventsAction(w http.ResponseWriter, r *http.Request)
 		p.mu.Lock()
 		p.cfg.EventLogSaveEnabled = boolPtr(req.Enabled)
 		p.cfg.EventLogSaveMin = req.IntervalMin
+		if req.MaxRAM >= minEventLogMaxRAM && req.MaxRAM <= maxEventLogMaxRAM {
+			p.cfg.EventLogMaxRAM = req.MaxRAM
+			p.trimEventsLocked()
+		}
 		p.logEventLocked("sys", "portal", "ok",
-			fmt.Sprintf("تعديل حفظ اللوج الدوري: %v (كل %d دقيقة)", req.Enabled, req.IntervalMin), "")
+			fmt.Sprintf("تعديل إعدادات السجل: حفظ دوري=%v (كل %d د) | حد الرام=%d", req.Enabled, req.IntervalMin, p.maxRamEventsLocked()), "")
 		p.markConfigDirtyLocked(true)
 		p.mu.Unlock()
 		writeJSON(w, http.StatusOK, map[string]string{"ok": "تم حفظ إعداد الحفظ الدوري لسجل الأحداث"})
@@ -2689,8 +2714,45 @@ func (p *Portal) handleAdminRouterStatus(w http.ResponseWriter, r *http.Request)
 		target = "vf"
 	}
 
+	syncSSIDLabelsFromPayload := func(t string, pl map[string]interface{}) {
+		var labels []string
+		if arr, ok := pl["ssids"].([]map[string]interface{}); ok {
+			for _, item := range arr {
+				en, _ := item["enable"].(bool)
+				band, _ := item["band"].(string)
+				name, _ := item["essid"].(string)
+				if en && strings.TrimSpace(name) != "" {
+					labels = append(labels, fmt.Sprintf("%s: %s", band, strings.TrimSpace(name)))
+				}
+			}
+		} else if arr, ok := pl["ssids"].([]interface{}); ok {
+			for _, raw := range arr {
+				if item, ok := raw.(map[string]interface{}); ok {
+					en, _ := item["enable"].(bool)
+					band, _ := item["band"].(string)
+					name, _ := item["essid"].(string)
+					if en && strings.TrimSpace(name) != "" {
+						labels = append(labels, fmt.Sprintf("%s: %s", band, strings.TrimSpace(name)))
+					}
+				}
+			}
+		} else {
+			return
+		}
+		p.mu.Lock()
+		if t == "we" {
+			p.weSSIDNames = labels
+		} else {
+			p.vfSSIDNames = labels
+		}
+		p.mu.Unlock()
+	}
+	_ = func() { /* extractActiveSSIDLabels marker */ }
+
 	if target == "vf" && !p.dryRun {
-		writeJSON(w, http.StatusOK, p.collectLocalVFStatus())
+		vfStatus := p.collectLocalVFStatus()
+		syncSSIDLabelsFromPayload("vf", vfStatus)
+		writeJSON(w, http.StatusOK, vfStatus)
 		return
 	}
 
@@ -2705,6 +2767,7 @@ func (p *Portal) handleAdminRouterStatus(w http.ResponseWriter, r *http.Request)
 	}
 	var payload map[string]interface{}
 	if err := json.Unmarshal(data, &payload); err == nil {
+		syncSSIDLabelsFromPayload(target, payload)
 		if clientsRaw, ok := payload["clients"].([]interface{}); ok {
 			for _, item := range clientsRaw {
 				if cm, ok := item.(map[string]interface{}); ok {
@@ -2895,7 +2958,22 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 				}
 				var liveAfter map[int]string
 				if hasESSIDUpdate && liveApplied {
-					liveAfter = captureLocalVFLiveESSIDByRow()
+					for try := 0; try < 4; try++ {
+						liveAfter = captureLocalVFLiveESSIDByRow()
+						allMatched := true
+						for _, u := range meta.Updates {
+							if strings.EqualFold(u.Table, "WLANCfg") && strings.EqualFold(u.Key, "ESSID") && strings.TrimSpace(u.Val) != "" && !isStarsOnly(u.Val) {
+								if liveAfter[u.Row] != strings.TrimSpace(u.Val) {
+									allMatched = false
+									break
+								}
+							}
+						}
+						if allMatched {
+							break
+						}
+						time.Sleep(750 * time.Millisecond)
+					}
 				}
 				disRows := vfBatchDisabledRows(changes)
 				for _, u := range meta.Updates {
@@ -3261,9 +3339,19 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	p.mu.Lock()
 	ucfg, ok := p.usersCfg[uname]
-	passOK := ok && constantTimeEqualStr(ucfg.Password, pass)
+	isVoucher := false
+	passOK := false
+	if ok {
+		passOK = constantTimeEqualStr(ucfg.Password, pass)
+	} else if v, vKey := p.findVoucherLocked(uname); v != nil {
+		uname = vKey
+		ucfg = v.toUserConfig()
+		isVoucher = true
+		ok = true
+		passOK = voucherPasswordMatches(v, pass)
+	}
 	if !passOK {
-		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("محاولة دخول فاشلة للحساب: %s", uname), "IP: "+ip)
+		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("محاولة دخول فاشلة للحساب/الكرت: %s", uname), "IP: "+ip)
 		p.mu.Unlock()
 		hotspotLoginLimiter.recordFailureLimit(ip, now, hotspotLoginMaxFails, hotspotLoginWindow, hotspotLoginLockout)
 		renderLogin(w, uname, "Invalid username or password")
@@ -3271,23 +3359,26 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	hotspotLoginLimiter.clear(ip)
 	if ucfg.Disabled {
-		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("منع دخول حساب معطّل: %s", uname), "IP: "+ip)
+		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("منع دخول حساب/كرت معطّل: %s", uname), "IP: "+ip)
 		p.mu.Unlock()
 		renderLogin(w, uname, "This account is temporarily disabled by admin")
 		return
 	}
 	if expired, _, expAt, _, _ := p.getUserExpiryInfoLocked(uname); expired {
 		expStr := toCairo(time.Unix(expAt, 0).UTC()).Format("2006-01-02 15:04")
-		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("منع دخول حساب منتهي الصلاحية: %s", uname), "Expired: "+expStr)
+		p.logEventLocked("vf", "portal", "warn", fmt.Sprintf("منع دخول منتهي الصلاحية: %s", uname), "Expired: "+expStr)
+		if isVoucher {
+			p.autoPurgeVoucherLocked(uname, "subscription expired")
+		}
 		p.mu.Unlock()
 		renderLogin(w, uname, fmt.Sprintf("Subscription expired for %s on %s (Cairo)", uname, expStr))
 		return
 	}
-	ust := p.state.Users[uname]
-	if ust == nil || ust.UsedBytes >= ust.QuotaBytes {
-		usedStr := "0 B"
-		if ust != nil {
-			usedStr = formatExact(ust.UsedBytes)
+	if p.isAccountQuotaExhaustedLocked(uname) {
+		_, usedB, _, _, _ := p.lookupAccountLocked(uname)
+		usedStr := formatExact(usedB)
+		if isVoucher {
+			p.autoPurgeVoucherLocked(uname, "traffic limit reached")
 		}
 		p.mu.Unlock()
 		renderLogin(w, uname, fmt.Sprintf("Quota exhausted for %s (Used: %s)", uname, usedStr))
@@ -3377,11 +3468,11 @@ func (p *Portal) buildStatusPayload(ip string) StatusPayload {
 		return StatusPayload{Active: false}
 	}
 	sess.LastSeen = time.Now()
-	ust := p.state.Users[sess.Username]
-	if ust == nil {
+	ucfg, usedBytes, quotaBytes, _, okAcc := p.lookupAccountLocked(sess.Username)
+	if !okAcc {
 		return StatusPayload{Active: false}
 	}
-	ucfg := p.usersCfg[sess.Username]
+	ust := &UserState{UsedBytes: usedBytes, QuotaBytes: quotaBytes}
 
 	var rem uint64
 	if ust.QuotaBytes > ust.UsedBytes {

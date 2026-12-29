@@ -3092,7 +3092,7 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 					p.refreshSSIDsCache("vf")
 				}
 				detailMsg := fmt.Sprintf("تم تطبيق %d إعداد على فودافون وحفظهم بنجاح", len(meta.Updates))
-				if len(vfCards) > 0 && !p.dryRun {
+				if (len(vfCards) > 0 || needMapReload) && !p.dryRun { // vf-map-status-msg
 					if liveApplied && !pendingReboot {
 						detailMsg = fmt.Sprintf("تم تطبيق %d إعداد واي فاي على فودافون فوراً وحفظهم بنجاح (بدون إعادة تشغيل)", len(meta.Updates))
 					} else if len(failedCards) > 0 || pendingReboot {

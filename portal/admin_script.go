@@ -2660,6 +2660,28 @@ function applySSID(row, pskRow){
     if(pw.length < 8){ toast('كلمة مرور الواي فاي يجب ألا تقل عن 8 أحرف', true); return; }
     upds.push({table:'WLANPSK', row:pskRow, key:'KeyPassphrase', val:pw});
   }
+  if(curRouter === 'vf' && window._vfDualBandSync){ // vf-applyssid-dbsync
+    if(row === 0 && window._vfPskRowByRow && window._vfPskRowByRow[4] !== undefined){
+      upds.push(
+        {table:'WLANCfg', row:4, key:'Enable', val:document.getElementById('ss_en_0').checked ? '1' : '0'},
+        {table:'WLANCfg', row:4, key:'ESSIDHideEnable', val:document.getElementById('ss_hid_0').checked ? '1' : '0'},
+        {table:'WLANCfg', row:4, key:'VapIsolationEnable', val:document.getElementById('ss_iso_0').checked ? '1' : '0'},
+        {table:'WLANCfg', row:4, key:'MaxUserNum', val:document.getElementById('ss_max_0').value.trim()}
+      );
+      if(nameVal && nameVal.indexOf('***') === -1){
+        upds.push({table:'WLANCfg', row:4, key:'ESSID', val:nameVal});
+      }
+      if(pw && pw.indexOf('***') === -1){
+        upds.push({table:'WLANPSK', row:window._vfPskRowByRow[4], key:'KeyPassphrase', val:pw});
+      }
+    } else if(row === 4){
+      if(!confirm('توحيد الترددات (Band Steering) مفعّل حالياً؛ تطبيق إعدادات مستقلة لشبكة 5GHz سيُوقف Band Steering تلقائياً لفصل الترددين. هل تريد المتابعة؟')) return;
+      upds.push(
+        {table:'WLANSetting', row:0, key:'DualBandSync', val:'0'},
+        {table:'MultiAPMaster', row:0, key:'EnBandSteer', val:'0'}
+      );
+    }
+  }
   applyBatch(upds, 'إعدادات الشبكة اللاسلكية', false);
 }
 async function cacheSSIDPass(row, pskRow){

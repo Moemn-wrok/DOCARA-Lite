@@ -109,6 +109,7 @@ func TestAdminUI_RouterIsolationStructureAndGuards(t *testing.T) {
 		`id="vouchers_tb"`,
 		`id="set_ev_max_ram"`,
 		`id="ev_max_ram"`,
+		`id="blocked_mac_list"`,
 		`data-rsub="wifi"`,
 		`data-rsub="pon"`,
 		`data-rsub="leds_creds"`,
@@ -156,6 +157,7 @@ func TestAdminUI_RouterIsolationStructureAndGuards(t *testing.T) {
 		"async function generateVouchers(){",
 		"async function voucherBulkAction(action, disabledVal){",
 		"function printVouchers(){",
+		"async function blockMACAction(act, mac, devName){",
 	} {
 		if !strings.Contains(adminJSBlock, want) {
 			t.Fatalf("adminJSBlock missing %q", want)

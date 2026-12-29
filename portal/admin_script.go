@@ -544,19 +544,30 @@ async function loadOverview(force){
         '</div></td></tr>';
     }).join('');
 
+    var blockedSet = {};
+    var blockedArr = d.blocked_macs || [];
+    blockedArr.forEach(function(m){ blockedSet[String(m||'').toUpperCase()] = true; });
+    var devNameByMAC = {};
+    (d.known_devices || []).forEach(function(dv){ devNameByMAC[String(dv.mac||'').toUpperCase()] = dv.name; });
+
     var stb = document.getElementById('sess_tb');
     if(!d.sessions || d.sessions.length === 0){
       stb.innerHTML = '<tr><td colspan="10" style="color:#64748b;padding:16px">لا توجد أجهزة متصلة حالياً</td></tr>';
     } else {
       stb.innerHTML = d.sessions.map(function(s){
         var vcol = s.vpn_lock
-          ? '<span class="vtag">LOCK</span> <span class="ltr">'+escHtml(s.last_sni || '-')+'</span> <span style="color:#94a3b8;font-size:10px">(T:'+s.active_tunnels+' B:'+s.blocked_count+')</span>'
-          : '<span style="color:#64748b">مفتوح</span>';
+          ? '<span class="vtag">VPN LOCK</span> <span class="ltr">'+escHtml(s.last_sni || '-')+'</span> <span style="color:#94a3b8;font-size:10px">(T:'+s.active_tunnels+' B:'+s.blocked_count+')</span>'
+          : '<span class="pill-on" style="font-size:11px">Main Quota</span>';
+        var vTag = s.is_voucher ? '<div><span class="pill-pur" style="font-size:10px">🎟️ Voucher</span></div>' : '';
         var idleColor = '#94a3b8';
         if((s.idle_sec || 0) < 5){ idleColor = '#34d399'; }
         else if(kaSec > 0 && s.idle_sec >= Math.floor(kaSec * 0.6)){ idleColor = '#f59e0b'; }
+        var isBlk = !!blockedSet[String(s.mac||'').toUpperCase()];
+        var blkBtn = isBlk
+          ? '<button class="b-green" onclick="blockMACAction(\'del\',\''+escJs(s.mac)+'\',\''+escJs(s.device_name)+'\')">✅ فك الحظر</button>'
+          : '<button class="b-red" onclick="blockMACAction(\'add\',\''+escJs(s.mac)+'\',\''+escJs(s.device_name)+'\')">🚫 حظر</button>';
         return '<tr>' +
-          '<td class="ltr"><strong>'+escHtml(s.username)+'</strong></td>' +
+          '<td class="ltr"><strong>'+escHtml(s.username)+'</strong>'+vTag+'</td>' +
           '<td class="ltr" style="color:#38bdf8;font-weight:700">'+escHtml(s.device_name)+'</td>' +
           '<td class="ltr">'+escHtml(s.ip)+'<div style="font-size:10px;color:#94a3b8">'+escHtml(s.mac)+'</div></td>' +
           '<td>'+sigBadge(s.wifi_rssi, s.wifi_router, s.wifi_band)+'</td>' +
@@ -565,25 +576,41 @@ async function loadOverview(force){
           '<td class="ltr">↓ '+escHtml(s.speed_dn)+' | ↑ '+escHtml(s.speed_up)+'</td>' +
           '<td class="ltr">'+escHtml(s.uptime)+'</td>' +
           '<td class="ltr" style="color:'+idleColor+';font-weight:700">'+escHtml(s.idle_str || 'نشط')+'</td>' +
-          '<td><button class="b-red" onclick="kickIP(\''+escJs(s.ip)+'\')">فصل</button></td></tr>';
+          '<td class="row-btns"><button class="b-amber" onclick="kickIP(\''+escJs(s.ip)+'\')">فصل</button>'+blkBtn+'</td></tr>';
       }).join('');
     }
 
     var wtb = document.getElementById('wifi_all_tb');
     var wlist = d.wifi_clients || [];
     if(!wlist.length){
-      wtb.innerHTML = '<tr><td colspan="7" style="color:#64748b;padding:14px">جاري رصد أجهزة الواي فاي من الراوترين...</td></tr>';
+      wtb.innerHTML = '<tr><td colspan="8" style="color:#64748b;padding:14px">جاري رصد أجهزة الواي فاي من الراوترين...</td></tr>';
     } else {
       wtb.innerHTML = wlist.map(function(c){
         var rb = c.router === 'we' ? '<span class="pill-pur">WE (F670L)</span>' : '<span class="pill-pri">VF (H1601P)</span>';
         var rate = c.tx_rate_kbps ? Math.round(c.tx_rate_kbps / 1000) + ' Mbps' : '-';
+        var mUp = String(c.mac||'').toUpperCase();
+        var isBlk = !!blockedSet[mUp];
+        var blkCell = isBlk
+          ? '<span class="pill-err" style="margin-left:4px">محظور</span><button class="b-green" onclick="blockMACAction(\'del\',\''+escJs(c.mac)+'\',\''+escJs(c.device_name||c.mac)+'\')">✅ فك الحظر</button>'
+          : '<button class="b-red" onclick="blockMACAction(\'add\',\''+escJs(c.mac)+'\',\''+escJs(c.device_name||c.mac)+'\')">🚫 حظر</button>';
         return '<tr><td>'+rb+'</td><td style="font-weight:700;color:#38bdf8">'+escHtml(c.device_name||'-')+'</td>' +
           '<td class="ltr">'+escHtml(c.ip||'-')+'<div style="font-size:10px;color:#94a3b8">'+escHtml(c.mac)+'</div></td>' +
           '<td class="ltr">'+escHtml(c.band)+'</td>' +
           '<td>'+sigBadge(c.rssi,'','',c.snr)+' <small class="ltr" style="color:#94a3b8">SNR '+c.snr+'dB</small></td>' +
           '<td class="ltr">'+rate+' ('+escHtml(c.mode||'-')+')</td>' +
-          '<td>'+(c.beamforming ? '<span class="pill-on">مفعّل</span>' : '<span class="pill-off">-</span>')+'</td></tr>';
+          '<td>'+(c.beamforming ? '<span class="pill-on">مفعّل</span>' : '<span class="pill-off">-</span>')+'</td>' +
+          '<td class="row-btns">'+blkCell+'</td></tr>';
       }).join('');
+    }
+
+    var blkListEl = document.getElementById('blocked_mac_list');
+    if(blkListEl){
+      blkListEl.innerHTML = blockedArr.map(function(m){
+        var mUp = String(m||'').toUpperCase();
+        var dn = devNameByMAC[mUp] ? (escHtml(devNameByMAC[mUp]) + ' • ') : '';
+        return '<span style="background:#2a0f18;border:1px solid #ef4444;padding:6px 10px;border-radius:8px;font-size:12px" class="ltr">🚫 ' + dn + escHtml(mUp) +
+          ' <button class="b-green" style="padding:2px 8px;margin-left:6px" onclick="blockMACAction(\'del\',\''+escJs(mUp)+'\')">فك الحظر</button></span>';
+      }).join('') || '<span style="color:#64748b;font-size:12px">لا توجد أجهزة محظورة حالياً</span>';
     }
 
     document.getElementById('devs_tb').innerHTML = (d.known_devices || []).map(function(dv){
@@ -2888,6 +2915,23 @@ setInterval(function(){
 // --- v7.5 Event Log Max RAM Preset & Isolated Vouchers Manager (User Manager Style) ---
 function escVCode(s){
   return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+async function blockMACAction(act, mac, devName){
+  mac = String(mac || '').trim();
+  if(!mac){ toast('أدخل عنوان MAC صحيح أولاً', true); return; }
+  var lbl = devName ? (devName + ' (' + mac + ')') : mac;
+  if(act === 'add'){
+    if(!confirm('تأكيد حظر الجهاز ' + lbl + ' نهائياً وفصله من الشبكة ومنع دخوله؟')) return;
+  } else {
+    if(!confirm('فك حظر الجهاز ' + lbl + ' والسماح له بالاتصال مرة أخرى؟')) return;
+  }
+  var ok = await apiPost('/admin/api/block', {action: act, mac: mac});
+  if(ok){
+    var inp = document.getElementById('new_block_mac');
+    if(inp && act === 'add') inp.value = '';
+    loadOverview(true);
+  }
 }
 
 function setEventMaxRAMPreset(n){

@@ -517,6 +517,7 @@ type AdminUserView struct {
 
 type AdminSessionView struct {
 	Username      string `json:"username"`
+	IsVoucher     bool   `json:"is_voucher"`
 	DeviceName    string `json:"device_name"`
 	IP            string `json:"ip"`
 	MAC           string `json:"mac"`
@@ -581,6 +582,7 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		}
 		sessList = append(sessList, AdminSessionView{
 			Username:      s.Username,
+			IsVoucher:     p.vouchers != nil && p.vouchers[s.Username] != nil,
 			DeviceName:    s.DeviceName,
 			IP:            s.IP,
 			MAC:           s.MAC,
@@ -717,17 +719,23 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	evSaveEn := p.cfg.EventLogSaveEnabled == nil || *p.cfg.EventLogSaveEnabled
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok":                     true,
-		"version":                appVersion,
-		"vault_url":              p.vaultURL,
-		"vault_ok":               p.vaultOK,
-		"users":                  userList,
-		"sessions":               sessList,
-		"online_users":           onlineUsers,
-		"total_users":            len(userList),
-		"online_devs":            len(sessList),
-		"bypass_macs":            p.cfg.BypassMACs,
-		"known_devices":          knownDevs,
+		"ok":            true,
+		"version":       appVersion,
+		"vault_url":     p.vaultURL,
+		"vault_ok":      p.vaultOK,
+		"users":         userList,
+		"sessions":      sessList,
+		"online_users":  onlineUsers,
+		"total_users":   len(userList),
+		"online_devs":   len(sessList),
+		"bypass_macs":   p.cfg.BypassMACs,
+		"known_devices": knownDevs,
+		"blocked_macs": func() []string {
+			if p.cfg.BlockedMACs == nil {
+				return []string{}
+			}
+			return p.cfg.BlockedMACs
+		}(),
 		"router_ip":              p.cfg.RouterIP,
 		"vpn_proxy_port":         p.cfg.VPNProxyPort,
 		"vpn_allow_http_host":    p.cfg.VPNAllowHTTPHost,
@@ -1571,6 +1579,7 @@ func (p *Portal) handleAdminBypass(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Action == "add" && !exists {
 		updated = append(updated, mac)
+		p.cfg.BlockedMACs = removeMACFromList(p.cfg.BlockedMACs, mac)
 		p.logEventLocked("vf", "firewall", "ok", "إضافة MAC لقائمة الاستثناء (Bypass)", mac)
 	} else if req.Action == "del" {
 		p.logEventLocked("vf", "firewall", "info", "إزالة MAC من قائمة الاستثناء (Bypass)", mac)
@@ -1599,6 +1608,82 @@ func (p *Portal) handleAdminBypass(w http.ResponseWriter, r *http.Request) {
 	p.drainFW()
 	p.triggerPinUpdate()
 	writeJSON(w, http.StatusOK, map[string]string{"ok": "تم تحديث قائمة الاستثناءات وتطبيقها على الفايروول"})
+}
+
+func (p *Portal) handleAdminBlock(w http.ResponseWriter, r *http.Request) {
+	if !p.requireAdminPost(w, r, true) {
+		return
+	}
+	var req struct {
+		Action string `json:"action"` // add or del
+		MAC    string `json:"mac"`
+	}
+	if err := decodeJSONBody(w, r, defaultMaxJSONBytes, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "طلب غير صالح"})
+		return
+	}
+	mac := strings.ToUpper(strings.TrimSpace(req.MAC))
+	if _, err := net.ParseMAC(mac); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "صيغة MAC غير صحيحة (مثال: AA:BB:CC:DD:EE:FF)"})
+		return
+	}
+
+	upMap, dnMap := p.readAcctCounters()
+	regKicked := false
+	kicked := 0
+	p.mu.Lock()
+	devName := p.resolveDeviceNameLocked(mac, mac)
+	if req.Action == "add" {
+		if !containsMACInList(p.cfg.BlockedMACs, mac) {
+			p.cfg.BlockedMACs = append(p.cfg.BlockedMACs, mac)
+		}
+		p.cfg.BypassMACs = removeMACFromList(p.cfg.BypassMACs, mac)
+		var kickIPs []string
+		for ip, s := range p.sessions {
+			if strings.EqualFold(s.MAC, mac) {
+				kickIPs = append(kickIPs, ip)
+			}
+		}
+		for _, ip := range kickIPs {
+			if s := p.sessions[ip]; s != nil {
+				if _, isReg := p.usersCfg[s.Username]; isReg {
+					regKicked = true
+				} else {
+					p.markVouchersDirtyLocked(false)
+				}
+			}
+			p.endSessionLocked(ip, "device blocked", true, upMap, dnMap)
+			kicked++
+		}
+		p.eraseCookieByMACLocked(mac)
+		p.logEventLocked("vf", "firewall", "warn", fmt.Sprintf("حظر جهاز نهائياً (MAC Block): %s", devName), mac)
+	} else if req.Action == "del" {
+		p.cfg.BlockedMACs = removeMACFromList(p.cfg.BlockedMACs, mac)
+		p.logEventLocked("vf", "firewall", "ok", fmt.Sprintf("فك حظر جهاز (MAC Unblock): %s", devName), mac)
+	} else {
+		p.mu.Unlock()
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "إجراء غير معروف"})
+		return
+	}
+	if p.cfg.BlockedMACs == nil {
+		p.cfg.BlockedMACs = []string{}
+	}
+	p.enqueueFWReapplyLocked()
+	p.markConfigDirtyLocked(true)
+	if kicked > 0 {
+		p.markStateDirtyLocked(true)
+	}
+	p.mu.Unlock()
+
+	p.drainFW()
+	if regKicked {
+		p.triggerPinUpdate()
+	}
+	msg := fmt.Sprintf("تم فك حظر الجهاز %s (%s) بنجاح ✓", devName, mac)
+	if req.Action == "add" {
+		msg = fmt.Sprintf("تم حظر الجهاز %s (%s) وفصله نهائياً من الشبكة ✓", devName, mac)
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"ok": msg})
 }
 
 func (p *Portal) handleAdminDeviceName(w http.ResponseWriter, r *http.Request) {
@@ -2257,6 +2342,7 @@ func (p *Portal) handleAdminExportCleanConfig(w http.ResponseWriter, r *http.Req
 		EventLogSaveEnabled: boolPtr(evSaveVal),
 		EventLogSaveMin:     p.cfg.EventLogSaveMin,
 		EventLogMaxRAM:      p.maxRamEventsLocked(),
+		BlockedMACs:         append([]string(nil), p.cfg.BlockedMACs...),
 		AdminUser:           "admin",
 		AdminPass:           "admin123",
 		TelegramToken:       "",
@@ -3353,6 +3439,12 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 	upMap, dnMap := p.readAcctCounters()
 
 	p.mu.Lock()
+	if mac != "" && p.isBlockedMACLocked(mac) {
+		p.logEventLocked("vf", "firewall", "warn", fmt.Sprintf("منع تسجيل دخول جهاز محظور: %s", mac), "IP: "+ip+" | User: "+uname)
+		p.mu.Unlock()
+		renderLogin(w, uname, "This device is blocked by the network administrator")
+		return
+	}
 	ucfg, ok := p.usersCfg[uname]
 	isVoucher := false
 	passOK := false
@@ -3451,6 +3543,8 @@ type StatusPayload struct {
 	Uptime          string       `json:"uptime"`
 	VPNLock         bool         `json:"vpn_lock"`
 	IsPS            bool         `json:"is_ps"`
+	IsVoucher       bool         `json:"is_voucher"`
+	VoucherBatch    string       `json:"voucher_batch,omitempty"`
 	LastSNI         string       `json:"last_sni"`
 	ActiveTunnels   int32        `json:"active_tunnels"`
 	BlockedCount    uint64       `json:"blocked_count"`
@@ -3485,9 +3579,15 @@ func (p *Portal) buildStatusPayload(ip string) StatusPayload {
 		return StatusPayload{Active: false}
 	}
 	sess.LastSeen = time.Now()
-	ucfg, usedBytes, quotaBytes, _, okAcc := p.lookupAccountLocked(sess.Username)
+	ucfg, usedBytes, quotaBytes, isVoucher, okAcc := p.lookupAccountLocked(sess.Username)
 	if !okAcc {
 		return StatusPayload{Active: false}
+	}
+	vBatch := ""
+	if isVoucher && p.vouchers != nil {
+		if v := p.vouchers[sess.Username]; v != nil {
+			vBatch = v.Batch
+		}
 	}
 	ust := &UserState{UsedBytes: usedBytes, QuotaBytes: quotaBytes}
 
@@ -3545,7 +3645,9 @@ func (p *Portal) buildStatusPayload(ip string) StatusPayload {
 		MAC:             sess.MAC,
 		Uptime:          formatUptime(time.Since(sess.LoginTime)),
 		VPNLock:         sess.VPNLock,
-		IsPS:            isPSUser(sess.Username, ucfg),
+		IsPS:            isAccountPS(sess.Username, ucfg, isVoucher),
+		IsVoucher:       isVoucher,
+		VoucherBatch:    vBatch,
 		LastSNI:         sess.LastSNI,
 		ActiveTunnels:   sess.ActiveTunnels.Load(),
 		BlockedCount:    sess.BlockedCount.Load(),

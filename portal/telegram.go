@@ -333,13 +333,15 @@ func (p *Portal) buildLoginAlertLocked(sess *Session) string {
 	ucfg, totUsed, totQuota, isVoucher, _ := p.lookupAccountLocked(sess.Username)
 	mode := "Main Quota"
 	if isVoucher {
-		mode = "Voucher"
-		if ucfg.VPNLock {
-			mode = "Voucher (VPN Locked)"
-		}
+		batchTag := ""
 		if v, ok := p.vouchers[sess.Username]; ok && v != nil && v.Batch != "" {
-			mode += " [" + v.Batch + "]"
+			batchTag = " [" + v.Batch + "]"
 		}
+		subMode := "Main Quota"
+		if ucfg.VPNLock {
+			subMode = "PS Quota (VPN Locked)"
+		}
+		mode = "🎟️ Voucher" + batchTag + "\nQuota Mode: " + subMode
 	} else if isPSUser(sess.Username, ucfg) {
 		mode = "PS Quota (VPN Locked)"
 	}

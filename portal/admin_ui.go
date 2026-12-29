@@ -428,10 +428,20 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
     <strong style="display:block;margin-bottom:10px;color:#7dd3fc">جميع أجهزة الواي فاي المرصودة على الراوترين (فودافون + WE)</strong>
     <div class="tbl-wrap">
       <table>
-        <thead><tr><th>الراوتر</th><th>الجهاز</th><th>IP / MAC</th><th>التردد</th><th>قوة الإشارة (RSSI / SNR)</th><th>السرعة / الوضع</th><th>Beamforming</th></tr></thead>
+        <thead><tr><th>الراوتر</th><th>الجهاز</th><th>IP / MAC</th><th>التردد</th><th>قوة الإشارة (RSSI / SNR)</th><th>السرعة / الوضع</th><th>Beamforming</th><th>إجراء</th></tr></thead>
         <tbody id="wifi_all_tb"></tbody>
       </table>
     </div>
+  </div>
+  <div class="sec-box" style="margin-top:12px;border-color:rgba(248,113,113,.38)">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      <strong style="color:#fca5a5">🚫 الأجهزة المحظورة من الشبكة (Blocked MACs — حظر فوري على الفايروول)</strong>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <input id="new_block_mac" placeholder="AA:BB:CC:DD:EE:FF" style="direction:ltr;width:190px">
+        <button type="button" class="b-red" onclick="blockMACAction('add', document.getElementById('new_block_mac').value)">🚫 حظر MAC</button>
+      </div>
+    </div>
+    <div id="blocked_mac_list" style="display:flex;gap:8px;flex-wrap:wrap"></div>
   </div>
 </div>
 

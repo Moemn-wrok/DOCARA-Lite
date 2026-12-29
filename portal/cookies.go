@@ -242,6 +242,10 @@ func (p *Portal) tryHTTPCookieLogin(w http.ResponseWriter, r *http.Request, ip s
 		return false
 	}
 
+	if p.isBlockedMACLocked(macUp) {
+		p.mu.Unlock()
+		return false
+	}
 	uname := matched.Username
 	ucfg, _, _, isVoucher, ok := p.lookupAccountLocked(uname)
 	if !ok {
@@ -586,7 +590,7 @@ func (p *Portal) macCookieAutoLoginLoop() {
 			if _, active := p.sessions[ae.ip]; active {
 				continue
 			}
-			if p.isBypassMACLocked(ae.mac) {
+			if p.isBypassMACLocked(ae.mac) || p.isBlockedMACLocked(ae.mac) {
 				continue
 			}
 			ck, ok := p.state.Cookies[ae.mac]

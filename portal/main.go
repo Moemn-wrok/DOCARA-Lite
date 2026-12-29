@@ -71,6 +71,7 @@ type AppConfig struct {
 	VFLedOff            bool              `json:"vf_led_off,omitempty"`
 	WELedOff            bool              `json:"we_led_off,omitempty"`
 	BypassMACs          []string          `json:"bypass_macs"`
+	BlockedMACs         []string          `json:"blocked_macs,omitempty"`
 	DeviceNames         map[string]string `json:"device_names"`
 	Users               []UserConfig      `json:"users"`
 }
@@ -325,6 +326,10 @@ func getLANSubnet24(routerIP string) string {
 		return ""
 	}
 	return fmt.Sprintf("%d.%d.%d.0/24", ip[0], ip[1], ip[2])
+}
+
+func (p *Portal) isBlockedMACLocked(mac string) bool {
+	return containsMACInList(p.cfg.BlockedMACs, mac)
 }
 
 func isPSUser(uname string, ucfg UserConfig) bool {
@@ -930,6 +935,7 @@ func main() {
 	mux.HandleFunc("/admin/api/vouchers/action", p.handleAdminVouchersAction)
 	mux.HandleFunc("/admin/api/kick", p.handleAdminKick)
 	mux.HandleFunc("/admin/api/bypass", p.handleAdminBypass)
+	mux.HandleFunc("/admin/api/block", p.handleAdminBlock)
 	mux.HandleFunc("/admin/api/device", p.handleAdminDeviceName)
 	mux.HandleFunc("/admin/api/dhcp", p.handleAdminDHCPGet)
 	mux.HandleFunc("/admin/api/dhcp/config", p.handleAdminDHCPConfig)

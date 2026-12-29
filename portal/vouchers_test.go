@@ -35,7 +35,7 @@ func TestVouchers_Generate1000UniqueNoCollision(t *testing.T) {
 		t.Fatalf("expected 1000 vouchers, got %d", len(list))
 	}
 	seen := make(map[string]bool, 1000)
-	wantQuota := uint64(500 * 1024 * 1024)
+	wantQuota := uint64(500 * 1000 * 1000)
 	wantDur := int64(86400 + 2*3600 + 30*60)
 	for _, v := range list {
 		if seen[v.Code] {
@@ -142,5 +142,36 @@ func TestWiFi5G_ReconcileESSIDWebUISync(t *testing.T) {
 	m := parseMT7916DatSSIDs("Channel=36\nSSID1=DOCARA_5G_LIVE\nSSID2=Guest5G\n", true)
 	if m["wlan5g0"] != "DOCARA_5G_LIVE" || m["wlan5g1"] != "Guest5G" {
 		t.Fatalf("parseMT7916DatSSIDs failed: %+v", m)
+	}
+}
+func TestVouchers_NoFalseVPNOnTrailing2(t *testing.T) {
+	normalVoucher := UserConfig{Username: "685012", VPNLock: false}
+	if isAccountPS("685012", normalVoucher, true) {
+		t.Fatalf("normal voucher ending in '2' must NOT be marked as PS/VPN")
+	}
+	vpnVoucher := UserConfig{Username: "685012", VPNLock: true}
+	if !isAccountPS("685012", vpnVoucher, true) {
+		t.Fatalf("VPN-locked voucher must be marked as PS/VPN")
+	}
+	legacyUser := UserConfig{Username: "ahmed2", VPNLock: false}
+	if !isAccountPS("ahmed2", legacyUser, false) {
+		t.Fatalf("legacy regular user ahmed2 should retain PS heuristic")
+	}
+	if q, err := computeVoucherQuotaBytes(100, "mb"); err != nil || q != 100000000 {
+		t.Fatalf("100 MB must equal 100,000,000 B (WE decimal standard), got (%d, %v)", q, err)
+	}
+	if q, err := computeVoucherQuotaBytes(1, "gb"); err != nil || q != 1000000000 {
+		t.Fatalf("1 GB must equal 1,000,000,000 B (WE decimal standard), got (%d, %v)", q, err)
+	}
+}
+
+func TestBlockedMACs_Helpers(t *testing.T) {
+	list := []string{"AA:BB:CC:DD:EE:01", "11:22:33:44:55:66"}
+	if !containsMACInList(list, "aa:bb:cc:dd:ee:01") {
+		t.Fatalf("case-insensitive MAC match failed")
+	}
+	after := removeMACFromList(list, "aa:bb:cc:dd:ee:01")
+	if len(after) != 1 || containsMACInList(after, "AA:BB:CC:DD:EE:01") {
+		t.Fatalf("removeMACFromList failed: %+v", after)
 	}
 }

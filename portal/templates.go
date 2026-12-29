@@ -166,6 +166,9 @@ var statusTpl = template.Must(template.New("status").Parse(`<!doctype html>
   <td>
     <span class="main-val">🟢 {{.Username}}</span>
     <span id="devCountBadge" class="badge-online">{{.ActiveCount}} / {{.MaxDevices}} Dev</span>
+    <div id="voucherModeWrap" style="{{if not .IsVoucher}}display:none{{end}};margin-top:4px">
+      <span id="voucherModeBadge" class="badge-vpn" style="background:rgba(168,85,247,.22);color:#e9d5ff;border-color:rgba(192,132,252,.55)">🎟️ Voucher{{if .VoucherBatch}} • {{.VoucherBatch}}{{end}}</span>
+    </div>
     <span id="quotaModeSub" class="sub-line">{{if .IsPS}}🎮 PlayStation Quota (VPN Locked){{else}}🌐 Main Internet Quota{{end}}</span>
     <div id="vpnStatusWrap" style="{{if not .VPNLock}}display:none{{end}}">
       <span class="badge-vpn" id="vpnStatusBadge">🔒 SNI: {{if .LastSNI}}{{.LastSNI}}{{else}}Waiting VPN{{end}} (T:{{.ActiveTunnels}} B:{{.BlockedCount}})</span>
@@ -288,6 +291,13 @@ function applyData(d){
 
   document.getElementById('devName').textContent=d.device_name;
   document.getElementById('devCountBadge').textContent=d.active_count+' / '+d.max_devices+(d.active_count>1?' Devs':' Dev');
+  var vmw=document.getElementById('voucherModeWrap');
+  if(vmw){
+    vmw.style.display=d.is_voucher?'':'none';
+    if(d.is_voucher){
+      document.getElementById('voucherModeBadge').textContent='🎟️ Voucher'+(d.voucher_batch?(' • '+d.voucher_batch):'');
+    }
+  }
   document.getElementById('quotaModeSub').textContent=d.is_ps?'🎮 PlayStation Quota (VPN Locked)':'🌐 Main Internet Quota';
   var vw=document.getElementById('vpnStatusWrap');
   vw.style.display=d.vpn_lock?'':'none';

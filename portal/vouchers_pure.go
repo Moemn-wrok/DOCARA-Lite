@@ -137,8 +137,9 @@ func computeVoucherQuotaBytes(val float64, unit string) (uint64, error) {
 	if val == 0 {
 		return 0, nil
 	}
-	const mb = 1024 * 1024
-	const gb = 1024 * 1024 * 1024
+	// Match regular-user decimal WE accounting standard (portal/main.go: mbBytes=1e6, gbBytes=1e9)
+	const mb = 1000 * 1000
+	const gb = 1000 * 1000 * 1000
 	switch u {
 	case "mb":
 		if val > voucherMaxQuotaGB*1024 {
@@ -290,7 +291,7 @@ func buildVoucherBatch(spec VoucherGenerateSpec, existingLower map[string]bool, 
 func (v *Voucher) toUserConfig() UserConfig {
 	qGB := 0.0
 	if v.QuotaBytes > 0 {
-		qGB = float64(v.QuotaBytes) / float64(1024*1024*1024)
+		qGB = float64(v.QuotaBytes) / float64(1000*1000*1000)
 	}
 	sh := v.SharedUsers
 	if sh < 1 {
@@ -452,6 +453,41 @@ func trimEventEntriesCompact(events []EventEntry, maxLen int) []EventEntry {
 		return compacted
 	}
 	return events
+}
+
+// isAccountPS determines whether an account uses PlayStation/VPN mode.
+// Vouchers NEVER trigger the legacy trailing-"2" suffix heuristic; they use VPN mode ONLY when VPNLock is explicitly enabled.
+func isAccountPS(uname string, ucfg UserConfig, isVoucher bool) bool {
+	if isVoucher {
+		return ucfg.VPNLock
+	}
+	return ucfg.VPNLock || strings.HasSuffix(uname, "2")
+}
+
+func containsMACInList(list []string, mac string) bool {
+	m := strings.ToUpper(strings.TrimSpace(mac))
+	if m == "" {
+		return false
+	}
+	for _, x := range list {
+		if strings.EqualFold(strings.TrimSpace(x), m) {
+			return true
+		}
+	}
+	return false
+}
+
+func removeMACFromList(list []string, mac string) []string {
+	m := strings.ToUpper(strings.TrimSpace(mac))
+	out := make([]string, 0, len(list))
+	for _, x := range list {
+		u := strings.ToUpper(strings.TrimSpace(x))
+		if u == "" || u == m {
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
 }
 
 func formatVoucherBatchDefault(now time.Time) string {

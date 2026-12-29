@@ -92,24 +92,26 @@ type Session struct {
 	BlockedCount  atomic.Uint64 `json:"-"`
 	ActiveTunnels atomic.Int32  `json:"-"`
 
-	Username    string    `json:"username"`
-	IP          string    `json:"ip"`
-	MAC         string    `json:"mac"`
-	DeviceName  string    `json:"device_name"`
-	VPNLock     bool      `json:"vpn_lock"`
-	SpeedShaped bool      `json:"-"`
-	LastSNI     string    `json:"last_sni"`
-	LoginTime   time.Time `json:"login_time"`
-	LastSeen    time.Time `json:"-"`
-	LastProbe   time.Time `json:"-"`
-	SessUp      uint64    `json:"sess_up"`
-	SessDn      uint64    `json:"sess_dn"`
-	LastIPTUp   uint64    `json:"-"`
-	LastIPTDn   uint64    `json:"-"`
-	LastProxyUp uint64    `json:"-"`
-	LastProxyDn uint64    `json:"-"`
-	RateUpBps   float64   `json:"-"`
-	RateDnBps   float64   `json:"-"`
+	Username        string    `json:"username"`
+	IP              string    `json:"ip"`
+	MAC             string    `json:"mac"`
+	DeviceName      string    `json:"device_name"`
+	VPNLock         bool      `json:"vpn_lock"`
+	SpeedShaped     bool      `json:"-"`
+	AppliedDownMbps float64   `json:"-"`
+	AppliedUpMbps   float64   `json:"-"`
+	LastSNI         string    `json:"last_sni"`
+	LoginTime       time.Time `json:"login_time"`
+	LastSeen        time.Time `json:"-"`
+	LastProbe       time.Time `json:"-"`
+	SessUp          uint64    `json:"sess_up"`
+	SessDn          uint64    `json:"sess_dn"`
+	LastIPTUp       uint64    `json:"-"`
+	LastIPTDn       uint64    `json:"-"`
+	LastProxyUp     uint64    `json:"-"`
+	LastProxyDn     uint64    `json:"-"`
+	RateUpBps       float64   `json:"-"`
+	RateDnBps       float64   `json:"-"`
 }
 
 type LogoutReceipt struct {
@@ -141,80 +143,84 @@ type PersistentState struct {
 }
 
 type Portal struct {
-	mu              sync.Mutex
-	fwMu            sync.Mutex
-	saveMu          sync.Mutex
-	eventsSaveMu    sync.Mutex
-	vouchersSaveMu  sync.Mutex
-	cfgPath         string
-	logPath         string
-	cfg             AppConfig
-	dryRun          bool
-	vaultURL        string
-	vaultToken      string
-	vaultClient     *http.Client
-	probeClient     *http.Client
-	otaClient       *http.Client
-	vaultOK         bool
-	stateDirty      bool
-	cfgDirty        bool
-	vouchersDirty   bool
-	mtDirty         bool
-	mtForceBoth     bool
-	saveCh          chan struct{}
-	usersCfg        map[string]UserConfig
-	vouchers        map[string]*Voucher
-	voucherOrder    []string
-	vouchersVer     int64
-	vouchersSavedAt string
-	state           PersistentState
-	sessions        map[string]*Session       // key: IP
-	logoutReceipts  map[string]*LogoutReceipt // key: IP
-	userBaseUsed    map[string]uint64         // key: username (session-batch baseline)
-	blockedDnIPs    map[string]time.Time      // key: IP (temporary download DROP after kick/logout)
-	fwQueue         []fwAction                // FIFO queue drained under fwMu outside p.mu
-	fwSeq           uint64
-	natInsertIdx    int // dynamic rule index in DOCARA_NAT (guarded by fwMu)
-	fwdInsertIdx    int // dynamic rule index in DOCARA_FWD (guarded by fwMu)
-	fwdDnInsertIdx  int // dynamic rule index in DOCARA_FWD_DN (guarded by fwMu)
-	vpnDomains      []string
-	activeConns     map[string]map[net.Conn]struct{} // key: IP
-	totalConns      atomic.Int32
-	vpnLimiters     map[string]*userRateLimiter // key: username
-	userBudgets     map[string]*userQuotaBudget // key: username (live atomic byte budget)
-	quotaCheckCh    chan struct{}
-	userMarkID      map[string]int // key: username -> 10..999
-	nextMarkID      int
-	qosEngine       string
-	wanIface        string
-	wanRxBytes      uint64
-	wanTxBytes      uint64
-	wanLastTime     time.Time
-	wanRxBps        float64
-	wanTxBps        float64
-	prevCPUIdle     uint64
-	prevCPUTotal    uint64
-	cpuPercent      int
-	pingStr         string
-	lastPingTime    time.Time
-	pingWakeCh      chan struct{}
-	usbStatus       string
-	devNames        map[string]string
-	dhcpHosts       map[string]string
-	hostLookupTried map[string]time.Time
-	adminTokens     map[string]time.Time
-	useFileB        bool
-	useMikrotikB    bool
-	tgClient        *http.Client
-	tgOffset        int64
-	tgPending       []string
-	tgAlertCh       chan struct{}
-	tgPinCh         chan struct{}
-	tgReloadCh      chan struct{}
-	lastPinSig      string
-	lastPinDevSig   string
-	lastPinTime     time.Time
-	pinFailCnt      int
+	mu               sync.Mutex
+	fwMu             sync.Mutex
+	saveMu           sync.Mutex
+	eventsSaveMu     sync.Mutex
+	vouchersSaveMu   sync.Mutex
+	cfgPath          string
+	logPath          string
+	cfg              AppConfig
+	dryRun           bool
+	vaultURL         string
+	vaultToken       string
+	vaultClient      *http.Client
+	probeClient      *http.Client
+	otaClient        *http.Client
+	vaultOK          bool
+	stateDirty       bool
+	cfgDirty         bool
+	vouchersDirty    bool
+	mtDirty          bool
+	mtForceBoth      bool
+	saveCh           chan struct{}
+	usersCfg         map[string]UserConfig
+	vouchers         map[string]*Voucher
+	voucherOrder     []string
+	vouchersVer      int64
+	vouchersSavedAt  string
+	state            PersistentState
+	sessions         map[string]*Session       // key: IP
+	logoutReceipts   map[string]*LogoutReceipt // key: IP
+	userBaseUsed     map[string]uint64         // key: username (session-batch baseline)
+	blockedDnIPs     map[string]time.Time      // key: IP (temporary download DROP after kick/logout)
+	fwQueue          []fwAction                // FIFO queue drained under fwMu outside p.mu
+	fwSeq            uint64
+	natInsertIdx     int // dynamic rule index in DOCARA_NAT (guarded by fwMu)
+	fwdInsertIdx     int // dynamic rule index in DOCARA_FWD (guarded by fwMu)
+	fwdDnInsertIdx   int // dynamic rule index in DOCARA_FWD_DN (guarded by fwMu)
+	vpnDomains       []string
+	activeConns      map[string]map[net.Conn]struct{} // key: IP
+	totalConns       atomic.Int32
+	vpnLimiters      map[string]*userRateLimiter // key: username
+	userBudgets      map[string]*userQuotaBudget // key: username (live atomic byte budget)
+	quotaCheckCh     chan struct{}
+	userMarkID       map[string]int // key: username -> 10..999
+	nextMarkID       int
+	qosEngine        string
+	wanIface         string
+	caps             PlatformCaps
+	offloadPlan      []offloadStep
+	fwExtraRules     map[string][][]string // guarded by fwMu
+	origDstErrLogged atomic.Bool
+	wanRxBytes       uint64
+	wanTxBytes       uint64
+	wanLastTime      time.Time
+	wanRxBps         float64
+	wanTxBps         float64
+	prevCPUIdle      uint64
+	prevCPUTotal     uint64
+	cpuPercent       int
+	pingStr          string
+	lastPingTime     time.Time
+	pingWakeCh       chan struct{}
+	usbStatus        string
+	devNames         map[string]string
+	dhcpHosts        map[string]string
+	hostLookupTried  map[string]time.Time
+	adminTokens      map[string]time.Time
+	useFileB         bool
+	useMikrotikB     bool
+	tgClient         *http.Client
+	tgOffset         int64
+	tgPending        []string
+	tgAlertCh        chan struct{}
+	tgPinCh          chan struct{}
+	tgReloadCh       chan struct{}
+	lastPinSig       string
+	lastPinDevSig    string
+	lastPinTime      time.Time
+	pinFailCnt       int
 
 	// Cairo Time Server, Unified Event Log & Dual-Router Telemetry
 	timeSynced      bool
@@ -724,7 +730,9 @@ func main() {
 	} else {
 		cfg.VPNSNIDomains = normalizeDomains(cfg.VPNSNIDomains)
 	}
-	if cfg.LanIface == "" {
+	if !*dryRun {
+		cfg.LanIface = resolveHostLANIface(cfg.LanIface, cfg.RouterIP)
+	} else if cfg.LanIface == "" {
 		cfg.LanIface = "br0"
 	}
 
@@ -805,6 +813,7 @@ func main() {
 		userMarkID:      make(map[string]int),
 		nextMarkID:      10,
 		qosEngine:       "disabled",
+		caps:            defaultPlatformCaps(),
 		pingStr:         "...",
 		pingWakeCh:      make(chan struct{}, 1),
 		usbStatus:       "INIT",
@@ -887,7 +896,7 @@ func main() {
 			p.vaultURL, p.usbStatus, p.state.MikrotikSeq, formatKeepaliveLabel(cfg.KeepaliveTimeoutSec), *cfg.TelegramPingEnabled))
 
 	if !p.dryRun {
-		p.disableHardwareOffload()
+		p.probeAndInitPlatform()
 		p.ensureDefaultRoute()
 		if err := p.setupIptables(); err != nil {
 			_ = speedLn.Close()
@@ -897,6 +906,7 @@ func main() {
 		}
 		p.initQoS()
 	} else {
+		p.probeAndInitPlatform()
 		log.Println("[DRY-RUN] iptables modifications disabled")
 	}
 

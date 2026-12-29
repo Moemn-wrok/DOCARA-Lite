@@ -60,6 +60,8 @@ type fwSessionSnap struct {
 	mac         string
 	vpnLock     bool
 	speedShaped bool
+	downMbps    float64 // fwSessionSnap-rates
+	upMbps      float64
 }
 
 type fwSetupSnap struct {
@@ -347,20 +349,32 @@ func flushARP(ipStr, lanIface string) {
 	_, _ = runCmd("arp", "-d", ipStr)
 }
 
-// --- Hardware Offload Disabler (ZTE ZX279128S FFE + NPU) ---
+// --- Multi-Vendor Hardware Offload Disabler (ZXIC FFE + Broadcom FC + MTK/EcoNet + FastNAT) ---
 
 func (p *Portal) disableHardwareOffload() {
+	p.mu.Lock()
+	plan := p.offloadPlan
+	p.mu.Unlock()
+	if len(plan) > 0 {
+		runOffloadSteps(plan, false)
+		return
+	}
+	// Fallback for direct invocation before probe
 	_ = os.WriteFile("/proc/zte/sys/ffe/ffeinfo", []byte("0\n"), 0644)
-	cmds := []string{
+	for _, c := range []string{
 		"npu 0", "ipv4_tcp 0", "ipv4_udp 0", "ipv4_mc 0",
 		"ipv4_raw 0", "ipv6_tcp 0", "ipv6_udp 0", "local 0",
-	}
-	for _, c := range cmds {
+	} {
 		_ = os.WriteFile("/proc/zte/sys/ffe/cmd", []byte(c+"\n"), 0644)
 	}
 }
 
 func (p *Portal) detectWANIface() string {
+	if raw, err := os.ReadFile("/proc/net/route"); err == nil {
+		if w := parseProcNetRouteDefault(string(raw)); w != "" {
+			return w
+		}
+	}
 	out, err := runCmd("route", "-n")
 	if err == nil {
 		for _, line := range strings.Split(out, "\n") {
@@ -370,24 +384,23 @@ func (p *Portal) detectWANIface() string {
 			}
 		}
 	}
-	data, err := os.ReadFile("/proc/net/dev")
-	if err == nil {
-		for _, line := range strings.Split(string(data), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "ppp") {
-				if idx := strings.IndexByte(line, ':'); idx > 0 {
-					return strings.TrimSpace(line[:idx])
-				}
-			}
-		}
-		if strings.Contains(string(data), "idm1:") {
-			return "idm1"
+	if data, err := os.ReadFile("/proc/net/dev"); err == nil {
+		if w := parseProcNetDevWANFallback(string(data), p.cfg.LanIface); w != "" {
+			return w
 		}
 	}
 	return ""
 }
 
 func (p *Portal) ensureDefaultRoute() {
+	if raw, err := os.ReadFile("/proc/net/route"); err == nil {
+		if w := parseProcNetRouteDefault(string(raw)); w != "" {
+			p.mu.Lock()
+			p.wanIface = w
+			p.mu.Unlock()
+			return
+		}
+	}
 	out, err := runCmd("route", "-n")
 	if err == nil && strings.Contains(out, "\n0.0.0.0 ") {
 		if w := p.detectWANIface(); w != "" {
@@ -649,11 +662,17 @@ func (p *Portal) snapshotFWConfigLocked(includeSessions bool) fwSetupSnap {
 	if includeSessions {
 		snap.sessions = make([]fwSessionSnap, 0, len(p.sessions))
 		for _, s := range p.sessions {
+			var dnM, upM float64
+			if ucfg, _, _, _, ok := p.lookupAccountLocked(s.Username); ok {
+				dnM, upM = ucfg.DownMbps, ucfg.UpMbps
+			}
 			snap.sessions = append(snap.sessions, fwSessionSnap{
 				ip:          s.IP,
 				mac:         s.MAC,
 				vpnLock:     s.VPNLock,
 				speedShaped: s.SpeedShaped,
+				downMbps:    dnM,
+				upMbps:      upM,
 			})
 		}
 	}
@@ -744,11 +763,21 @@ func (p *Portal) drainFW() {
 			p.fwQueue = nil
 		}
 		snap := p.snapshotFWConfigLocked(act.kind == fwReapply)
+		var actDnMbps, actUpMbps float64
+		if act.kind == fwAuth {
+			if s := p.sessions[act.ip]; s != nil {
+				if ucfg, _, _, _, ok := p.lookupAccountLocked(s.Username); ok {
+					actDnMbps, actUpMbps = ucfg.DownMbps, ucfg.UpMbps
+					s.AppliedDownMbps = actDnMbps
+					s.AppliedUpMbps = actUpMbps
+				}
+			}
+		}
 		p.mu.Unlock()
 
 		switch act.kind {
 		case fwAuth:
-			p.authorizeIPTablesFW(snap, act.ip, act.mac, act.vpnLock, act.speedShaped)
+			p.authorizeIPTablesFW(snap, act.ip, act.mac, act.vpnLock, act.speedShaped, actDnMbps, actUpMbps)
 		case fwRevoke:
 			p.revokeIPTablesFW(snap, act.ip, act.mac, act.blockDn)
 		case fwClearDnBlock:
@@ -761,11 +790,13 @@ func (p *Portal) drainFW() {
 					if s := p.sessions[ss.ip]; s != nil && strings.EqualFold(s.MAC, ss.mac) {
 						s.LastIPTUp = 0
 						s.LastIPTDn = 0
+						s.AppliedDownMbps = ss.downMbps
+						s.AppliedUpMbps = ss.upMbps
 					}
 				}
 				p.mu.Unlock()
 				for _, ss := range snap.sessions {
-					p.authorizeIPTablesFW(snap, ss.ip, ss.mac, ss.vpnLock, ss.speedShaped)
+					p.authorizeIPTablesFW(snap, ss.ip, ss.mac, ss.vpnLock, ss.speedShaped, ss.downMbps, ss.upMbps)
 				}
 			}
 		}
@@ -803,6 +834,8 @@ func (p *Portal) cleanupIptablesFW(lan string) {
 	for _, ch := range []string{"DOCARA_FWD", "DOCARA_FWD_DN", "DOCARA_ACCT_UP", "DOCARA_ACCT_DN"} {
 		_, _ = runIPT("-X", ch)
 	}
+	p.fwExtraRules = nil
+	p.cleanupIPv6GuardFW(lan)
 }
 
 func (p *Portal) setupIptables() error {
@@ -896,13 +929,19 @@ func (p *Portal) setupIptablesFW(snap fwSetupSnap) error {
 	}
 	p.fwdInsertIdx = fwdIdx
 
-	if _, err := runIPT("-A", "DOCARA_FWD", "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"); err != nil {
-		_, _ = runIPT("-A", "DOCARA_FWD", "-p", "tcp", "-j", "REJECT")
-	}
-	if _, err := runIPT("-A", "DOCARA_FWD", "-j", "REJECT", "--reject-with", "icmp-port-unreachable"); err != nil {
-		if _, err2 := runIPT("-A", "DOCARA_FWD", "-j", "REJECT"); err2 != nil {
-			_, _ = runIPT("-A", "DOCARA_FWD", "-j", "DROP")
+	if p.caps.IPTRejectOK {
+		if _, err := runIPT("-A", "DOCARA_FWD", "-p", "tcp", "-j", "REJECT", "--reject-with", "tcp-reset"); err != nil {
+			if _, err2 := runIPT("-A", "DOCARA_FWD", "-p", "tcp", "-j", "REJECT"); err2 != nil {
+				_, _ = runIPT("-A", "DOCARA_FWD", "-p", "tcp", "-j", "DROP")
+			}
 		}
+		if _, err := runIPT("-A", "DOCARA_FWD", "-j", "REJECT", "--reject-with", "icmp-port-unreachable"); err != nil {
+			if _, err2 := runIPT("-A", "DOCARA_FWD", "-j", "REJECT"); err2 != nil {
+				_, _ = runIPT("-A", "DOCARA_FWD", "-j", "DROP")
+			}
+		}
+	} else {
+		_, _ = runIPT("-A", "DOCARA_FWD", "-j", "DROP")
 	}
 
 	fwdDnIdx := 1
@@ -917,6 +956,7 @@ func (p *Portal) setupIptablesFW(snap fwSetupSnap) error {
 
 	_, _ = runIPT("-I", "FORWARD", "1", "-o", lan, "!", "-i", lan, "-j", "DOCARA_FWD_DN")
 	_, _ = runIPT("-I", "FORWARD", "1", "-i", lan, "!", "-o", lan, "-j", "DOCARA_FWD")
+	p.setupIPv6GuardFW(snap)
 	return nil
 }
 
@@ -936,7 +976,41 @@ func (p *Portal) cleanupExpiredDownloadBlocksLocked(bypassIPs map[string]bool) {
 	}
 }
 
-func (p *Portal) authorizeIPTablesFW(snap fwSetupSnap, ip, mac string, vpnLock, speedShaped bool) {
+func (p *Portal) trackExtraFWRule(ip string, delArgs []string) {
+	if p.fwExtraRules == nil {
+		p.fwExtraRules = make(map[string][][]string)
+	}
+	cp := make([]string, len(delArgs))
+	copy(cp, delArgs)
+	p.fwExtraRules[ip] = append(p.fwExtraRules[ip], cp)
+}
+
+func (p *Portal) insertTrackedIPT(ip, table, chain, pos string, spec ...string) error {
+	var ins []string
+	var del []string
+	if table != "" {
+		ins = append(ins, "-t", table)
+		del = append(del, "-t", table)
+	}
+	ins = append(ins, "-I", chain, pos)
+	ins = append(ins, spec...)
+	del = append(del, "-D", chain)
+	del = append(del, spec...)
+	if _, err := runIPT(ins...); err != nil {
+		return err
+	}
+	p.trackExtraFWRule(ip, del)
+	return nil
+}
+
+func (p *Portal) buildSrcMatch(ip, mac string) []string {
+	if p.caps.IPTMacMatchOK && mac != "" {
+		return []string{"-s", ip, "-m", "mac", "--mac-source", mac}
+	}
+	return []string{"-s", ip}
+}
+
+func (p *Portal) authorizeIPTablesFW(snap fwSetupSnap, ip, mac string, vpnLock, speedShaped bool, downMbps, upMbps float64) {
 	if p.dryRun {
 		return
 	}
@@ -961,24 +1035,97 @@ func (p *Portal) authorizeIPTablesFW(snap fwSetupSnap, ip, mac string, vpnLock, 
 	fwdPos := strconv.Itoa(fwdIdx)
 	fwdDnPos := strconv.Itoa(fwdDnIdx)
 
+	srcMatch := p.buildSrcMatch(ip, mac)
+	withSrc := func(extra ...string) []string {
+		out := make([]string, 0, len(srcMatch)+len(extra))
+		out = append(out, srcMatch...)
+		out = append(out, extra...)
+		return out
+	}
+
 	if vpnLock {
-		_, _ = runIPT("-t", "nat", "-I", "DOCARA_NAT", natPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "tcp", "-j", "REDIRECT", "--to-ports", vpnPort)
-		_, _ = runIPT("-I", "DOCARA_FWD", fwdPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "--dport", "123", "-j", "ACCEPT")
-		_, _ = runIPT("-I", "DOCARA_FWD_DN", fwdDnPos, "-d", ip, "-j", "DROP")
-		_, _ = runIPT("-I", "DOCARA_FWD_DN", fwdDnPos, "-d", ip, "-p", "udp", "--sport", "123", "-j", "ACCEPT")
+		if err := p.insertTrackedIPT(ip, "nat", "DOCARA_NAT", natPos, withSrc("-p", "tcp", "-j", "REDIRECT", "--to-ports", vpnPort)...); err != nil {
+			log.Printf("WARNING: VPN REDIRECT rule failed for %s: %v", ip, err)
+		}
+		_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc("-p", "udp", "--dport", "123", "-j", "ACCEPT")...)
+		_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD_DN", fwdDnPos, "-d", ip, "-j", "DROP")
+		_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD_DN", fwdDnPos, "-d", ip, "-p", "udp", "--sport", "123", "-j", "ACCEPT")
 	} else if speedShaped {
 		_, _ = runIPT("-A", "DOCARA_ACCT_UP", "-s", ip, "-j", "ACCEPT")
 		_, _ = runIPT("-A", "DOCARA_ACCT_DN", "-d", ip, "-j", "RETURN")
-		_, _ = runIPT("-t", "nat", "-I", "DOCARA_NAT", natPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "tcp", "-j", "REDIRECT", "--to-ports", speedPort)
-		_, _ = runIPT("-I", "DOCARA_FWD", fwdPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "icmp", "-j", "DOCARA_ACCT_UP")
-		_, _ = runIPT("-I", "DOCARA_FWD", fwdPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "-j", "DOCARA_ACCT_UP")
-		_, _ = runIPT("-I", "DOCARA_FWD", fwdPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "--dport", "443", "-j", "REJECT")
-		_, _ = runIPT("-I", "DOCARA_FWD_DN", fwdDnPos, "-d", ip, "-p", "udp", "--sport", "443", "-j", "DROP")
+
+		useRedirect := p.caps.IPTRedirectOK
+		if useRedirect {
+			if err := p.insertTrackedIPT(ip, "nat", "DOCARA_NAT", natPos, withSrc("-p", "tcp", "-j", "REDIRECT", "--to-ports", speedPort)...); err != nil {
+				log.Printf("WARNING: Speed REDIRECT failed for %s (%v); attempting kernel hashlimit fallback", ip, err)
+				useRedirect = false
+			}
+		}
+
+		if useRedirect {
+			// Go-Shaper path: TCP -> :8444 transparent proxy; QUIC UDP 443 blocked (REJECT->DROP);
+			// other UDP capped via single --hashlimit-above DROP rule when supported.
+			_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc("-p", "icmp", "-j", "DOCARA_ACCT_UP")...)
+			_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc("-p", "udp", "-j", "DOCARA_ACCT_UP")...)
+			if upMbps > 0 && p.caps.IPTHashlimitMode != "" {
+				if rate, burst := computeHashlimitRate(upMbps, p.caps.IPTHashlimitMode); rate != "" {
+					_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc(
+						"-p", "udp", "-m", "hashlimit",
+						"--hashlimit-above", rate, "--hashlimit-burst", burst,
+						"--hashlimit-mode", "srcip", "--hashlimit-name", makeHashlimitName("ul", ip),
+						"-j", "DROP",
+					)...)
+				}
+			}
+			// Block QUIC (UDP 443) so HTTP/3 falls back cleanly to TCP Go-Shaper; fail-safe REJECT -> DROP
+			if p.caps.IPTRejectOK {
+				if err := p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc("-p", "udp", "--dport", "443", "-j", "REJECT")...); err != nil {
+					_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc("-p", "udp", "--dport", "443", "-j", "DROP")...)
+				}
+			} else {
+				_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc("-p", "udp", "--dport", "443", "-j", "DROP")...)
+			}
+			if downMbps > 0 && p.caps.IPTHashlimitMode != "" {
+				if rate, burst := computeHashlimitRate(downMbps, p.caps.IPTHashlimitMode); rate != "" {
+					_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD_DN", fwdDnPos,
+						"-d", ip, "-p", "udp", "-m", "hashlimit",
+						"--hashlimit-above", rate, "--hashlimit-burst", burst,
+						"--hashlimit-mode", "dstip", "--hashlimit-name", makeHashlimitName("dl", ip),
+						"-j", "DROP",
+					)
+				}
+			}
+			_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD_DN", fwdDnPos, "-d", ip, "-p", "udp", "--sport", "443", "-j", "DROP")
+		} else {
+			// Kernel Fallback Shaper path when router lacks nat REDIRECT
+			_ = p.insertTrackedIPT(ip, "nat", "DOCARA_NAT", natPos, withSrc("-j", "RETURN")...)
+			_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc("-j", "DOCARA_ACCT_UP")...)
+			if upMbps > 0 && p.caps.IPTHashlimitMode != "" {
+				if rate, burst := computeHashlimitRate(upMbps, p.caps.IPTHashlimitMode); rate != "" {
+					_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc(
+						"-m", "hashlimit",
+						"--hashlimit-above", rate, "--hashlimit-burst", burst,
+						"--hashlimit-mode", "srcip", "--hashlimit-name", makeHashlimitName("ul", ip),
+						"-j", "DROP",
+					)...)
+				}
+			}
+			if downMbps > 0 && p.caps.IPTHashlimitMode != "" {
+				if rate, burst := computeHashlimitRate(downMbps, p.caps.IPTHashlimitMode); rate != "" {
+					_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD_DN", fwdDnPos,
+						"-d", ip, "-m", "hashlimit",
+						"--hashlimit-above", rate, "--hashlimit-burst", burst,
+						"--hashlimit-mode", "dstip", "--hashlimit-name", makeHashlimitName("dl", ip),
+						"-j", "DROP",
+					)
+				}
+			}
+		}
 	} else {
 		_, _ = runIPT("-A", "DOCARA_ACCT_UP", "-s", ip, "-j", "ACCEPT")
 		_, _ = runIPT("-A", "DOCARA_ACCT_DN", "-d", ip, "-j", "RETURN")
-		_, _ = runIPT("-t", "nat", "-I", "DOCARA_NAT", natPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-j", "RETURN")
-		_, _ = runIPT("-I", "DOCARA_FWD", fwdPos, "-s", ip, "-m", "mac", "--mac-source", mac, "-j", "DOCARA_ACCT_UP")
+		_ = p.insertTrackedIPT(ip, "nat", "DOCARA_NAT", natPos, withSrc("-j", "RETURN")...)
+		_ = p.insertTrackedIPT(ip, "", "DOCARA_FWD", fwdPos, withSrc("-j", "DOCARA_ACCT_UP")...)
 	}
 }
 
@@ -986,6 +1133,15 @@ func (p *Portal) revokeIPTablesFW(snap fwSetupSnap, ip, mac string, blockDownloa
 	if p.dryRun {
 		return
 	}
+	if p.fwExtraRules != nil {
+		if tracked := p.fwExtraRules[ip]; len(tracked) > 0 {
+			for i := len(tracked) - 1; i >= 0; i-- {
+				delIPTAll(tracked[i]...)
+			}
+			delete(p.fwExtraRules, ip)
+		}
+	}
+
 	vpnPort := strconv.Itoa(snap.vpnProxyPort)
 	speedPort := strconv.Itoa(snap.vpnProxyPort + 1)
 
@@ -1003,6 +1159,7 @@ func (p *Portal) revokeIPTablesFW(snap fwSetupSnap, ip, mac string, blockDownloa
 		{"-D", "DOCARA_FWD", "-s", ip, "-m", "mac", "--mac-source", mac, "-j", "ACCEPT"},
 		{"-D", "DOCARA_FWD", "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "--dport", "123", "-j", "ACCEPT"},
 		{"-D", "DOCARA_FWD", "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "--dport", "443", "-j", "REJECT"},
+		{"-D", "DOCARA_FWD", "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "--dport", "443", "-j", "DROP"},
 		{"-D", "DOCARA_FWD", "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "-j", "DOCARA_ACCT_UP"},
 		{"-D", "DOCARA_FWD", "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "udp", "-j", "ACCEPT"},
 		{"-D", "DOCARA_FWD", "-s", ip, "-m", "mac", "--mac-source", mac, "-p", "icmp", "-j", "DOCARA_ACCT_UP"},
@@ -1047,7 +1204,8 @@ func (p *Portal) initQoS() {
 		return
 	}
 	p.wanIface = wan
-	p.qosEngine = fmt.Sprintf("Go-Shaper (:%d VPN | :%d Speed)", p.cfg.VPNProxyPort, p.cfg.VPNProxyPort+1)
+	p.caps.WANIface = wan
+	p.qosEngine = formatAdaptiveQoSLabel(p.caps, p.cfg.VPNProxyPort)
 	for uname, ucfg := range p.usersCfg {
 		p.updateVPNLimiterLocked(uname, ucfg.DownMbps, ucfg.UpMbps)
 	}
@@ -1067,8 +1225,13 @@ func (p *Portal) syncUserPolicyLocked(uname string, upMap, dnMap map[string]uint
 	wantShaped := !ucfg.VPNLock && (ucfg.DownMbps > 0 || ucfg.UpMbps > 0)
 
 	var needSwap []*Session
+	hasKernelRateRules := p.caps.IPTHashlimitMode != "" || !p.caps.IPTRedirectOK
 	for _, s := range p.sessions {
-		if s.Username == uname && (s.VPNLock != ucfg.VPNLock || s.SpeedShaped != wantShaped) {
+		if s.Username != uname {
+			continue
+		}
+		rateKernelChanged := hasKernelRateRules && wantShaped && (s.AppliedDownMbps != ucfg.DownMbps || s.AppliedUpMbps != ucfg.UpMbps)
+		if s.VPNLock != ucfg.VPNLock || s.SpeedShaped != wantShaped || rateKernelChanged {
 			needSwap = append(needSwap, s)
 		}
 	}
@@ -1185,7 +1348,8 @@ func (p *Portal) watchdogLoop() {
 		if !sliceHas(inTop, "DOCARA_IN") ||
 			!sliceHas(fwdTop, "DOCARA_FWD") ||
 			!sliceHas(fwdTop, "DOCARA_FWD_DN") ||
-			!sliceHas(natTop, "DOCARA_NAT") {
+			!sliceHas(natTop, "DOCARA_NAT") ||
+			!p.checkIPv6GuardHook() {
 			log.Println("Watchdog: iptables top hooks missing or displaced, restoring chains and active sessions...")
 			p.mu.Lock()
 			p.enqueueFWReapplyLocked()

@@ -1238,35 +1238,42 @@ func (p *Portal) savePSKCacheToVault(target string, pskRow int, pass string) {
 }
 
 func detectLocalPeerIface(weIP string) string {
+	return detectLocalPeerIfaceOn(weIP, "br0")
+}
+
+func detectLocalPeerIfaceOn(weIP, lanIface string) string {
+	if strings.TrimSpace(lanIface) == "" {
+		lanIface = "br0"
+	}
 	weMAC := strings.ToLower(strings.TrimSpace(lookupMAC(weIP)))
 	if weMAC == "" {
 		return ""
 	}
 	brShow, err1 := runCmd("brctl", "show")
-	brMacs, err2 := runCmd("brctl", "showmacs", "br0")
+	brMacs, err2 := runCmd("brctl", "showmacs", lanIface)
 	if err1 != nil || err2 != nil {
 		return ""
 	}
 	portToIf := make(map[int]string)
-	inBr0 := false
+	inBr := false
 	pno := 0
 	for _, ln := range strings.Split(brShow, "\n") {
 		f := strings.Fields(ln)
 		if len(f) == 0 {
 			continue
 		}
-		if f[0] == "br0" && len(f) >= 4 {
-			inBr0 = true
+		if f[0] == lanIface && len(f) >= 4 {
+			inBr = true
 			pno = 1
 			portToIf[pno] = f[3]
 			continue
 		}
-		if inBr0 {
+		if inBr {
 			if len(f) == 1 && !strings.HasPrefix(ln, "bridge") {
 				pno++
 				portToIf[pno] = f[0]
 			} else {
-				inBr0 = false
+				inBr = false
 			}
 		}
 	}
@@ -1289,7 +1296,11 @@ func detectLocalPeerIface(weIP string) string {
 func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 	p.mu.Lock()
 	routerIP := p.cfg.RouterIP
+	lanIface := p.cfg.LanIface // vf-status-lan
 	p.mu.Unlock()
+	if lanIface == "" {
+		lanIface = "br0"
+	}
 
 	ledOn, ledActive, ledTotal := p.readLocalVFLedStatus()
 	res := map[string]interface{}{
@@ -1307,7 +1318,7 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		"led_total_count":  ledTotal,
 		"led_persist_off":  false,
 	}
-	if b, err := os.ReadFile("/sys/class/net/br0/address"); err == nil {
+	if b, err := os.ReadFile("/sys/class/net/" + lanIface + "/address"); err == nil {
 		res["mac"] = strings.ToUpper(strings.TrimSpace(string(b)))
 	}
 
@@ -1352,7 +1363,7 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 
 	peerIf := ""
 	if weIP := p.vaultHostIP(); weIP != "" {
-		peerIf = detectLocalPeerIface(weIP)
+		peerIf = detectLocalPeerIfaceOn(weIP, lanIface)
 	}
 
 	speedMap := make(map[string][2]uint64)

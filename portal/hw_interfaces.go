@@ -54,6 +54,13 @@ func collectLocalHardwareMetrics(cpuPct int) HardwareMetrics {
 			hw.TempSource = "/proc/tempsensor"
 		}
 	}
+	if !hw.TempValid {
+		if tc, src, ok := readGenericTempSensor(); ok {
+			hw.TempC = tc
+			hw.TempValid = true
+			hw.TempSource = src
+		}
+	}
 	if b, err := os.ReadFile("/proc/power_ctl/paramset"); err == nil {
 		hw.TempWarnC, hw.TempCritC = parsePowerCtlLimits(string(b))
 	}
@@ -296,7 +303,7 @@ func (p *Portal) collectLocalVFInterfaces(ports []map[string]interface{}, ssidsA
 				}
 			}
 		} else if itype == "bridge" {
-			disp = "LAN Bridge (br0)"
+			disp = "LAN Bridge (" + name + ")"
 			protected = true
 		} else if itype == "wan" {
 			if strings.HasPrefix(name, "ppp") {

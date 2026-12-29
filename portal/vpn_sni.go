@@ -406,7 +406,7 @@ func getOriginalDst(conn net.Conn) (net.IP, uint16, error) {
 	if sockErr != nil {
 		return nil, 0, sockErr
 	}
-	if binary.LittleEndian.Uint16(buf[0:2]) != syscall.AF_INET {
+	if binary.NativeEndian.Uint16(buf[0:2]) != syscall.AF_INET {
 		return nil, 0, fmt.Errorf("non-IPv4 dst")
 	}
 	port := binary.BigEndian.Uint16(buf[2:4])
@@ -964,7 +964,12 @@ func (p *Portal) handleSNIConn(clientConn net.Conn) {
 	}
 
 	origIP, origPort, err := getOriginalDst(clientConn)
-	if err != nil || origPort == 0 || origIP.IsLoopback() || origIP.String() == p.cfg.RouterIP {
+	if err != nil {
+		p.logOrigDstErrorOnce(err) // speed-origdst
+		rstClose(clientConn)
+		return
+	}
+	if origPort == 0 || origIP.IsLoopback() || origIP.String() == p.cfg.RouterIP {
 		rstClose(clientConn)
 		return
 	}
@@ -1166,7 +1171,12 @@ func (p *Portal) handleSpeedConn(clientConn net.Conn) {
 	}
 
 	origIP, origPort, err := getOriginalDst(clientConn)
-	if err != nil || origPort == 0 || origIP.IsLoopback() || origIP.String() == p.cfg.RouterIP {
+	if err != nil {
+		p.logOrigDstErrorOnce(err) // speed-shaper-origdst
+		rstClose(clientConn)
+		return
+	}
+	if origPort == 0 || origIP.IsLoopback() || origIP.String() == p.cfg.RouterIP {
 		rstClose(clientConn)
 		return
 	}

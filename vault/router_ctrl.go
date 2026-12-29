@@ -1235,6 +1235,9 @@ echo "@@SEC:NETDEV@@"; cat /proc/net/dev
 echo "@@SEC:IFMETA@@"; E=/tmp/doc_if.err; [ -w /dev/null ] && E=/dev/null; for d in /sys/class/net/*; do n=${d##*/}; echo "$n|$(cat $d/address 2>$E)|$(cat $d/mtu 2>$E)|$(cat $d/flags 2>$E)|$(cat $d/operstate 2>$E)|$(cat $d/carrier 2>$E)"; done; [ "$E" != "/dev/null" ] && rm -f "$E"
 echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 `)
+	if target == "we" { // we-ssidinfo
+		script += "\necho \"@@SEC:WSSID@@\"; wlandiagcli show ssidinfo 2>/dev/null"
+	}
 	raw, err := rc.execTarget(target, script, 18*time.Second)
 	if err != nil {
 		res.Error = err.Error()
@@ -1412,9 +1415,39 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 	}
 
 	iwESSIDs := parseIWConfigESSIDs(sec["IWCFG"])
+	wcfgRows := parseSendcmdXML(sec["WCFG"])
+	wssidMap := parseWlandDiagSSIDInfo(sec["WSSID"])
+	if target == "we" && len(wssidMap) > 0 {
+		var driftCands []weSSIDDriftCandidate
+		for _, r := range wcfgRows {
+			ifn := r.Fields["IfName"]
+			vn := r.Fields["ViewName"]
+			en := r.Fields["Enable"] == "1"
+			dbS := wssidMap[vn]
+			if !en || dbS == "" || iwESSIDs[ifn] == "" || dbS == iwESSIDs[ifn] {
+				continue
+			}
+			entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault("we", r.No)]
+			hasPendMatch := hasEntry && strings.TrimSpace(entry.ESSID) == dbS
+			driftCands = append(driftCands, weSSIDDriftCandidate{
+				Row:        r.No,
+				ViewName:   vn,
+				IfName:     ifn,
+				Enable:     en,
+				DBESSID:    dbS,
+				LiveESSID:  iwESSIDs[ifn],
+				HasPending: hasPendMatch,
+			})
+		}
+		if len(driftCands) > 0 {
+			if freshIW := rc.autoSyncWEDriftedSSIDs(driftCands); len(freshIW) > 0 {
+				iwESSIDs = freshIW
+			}
+		}
+	}
 
 	apBandMap := make(map[string]string)
-	for _, r := range parseSendcmdXML(sec["WCFG"]) {
+	for _, r := range wcfgRows {
 		ifn := r.Fields["IfName"]
 		vn := r.Fields["ViewName"]
 		en := r.Fields["Enable"] == "1"
@@ -1429,8 +1462,14 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		if !isPrimary && !en {
 			continue
 		}
+		dbESSID := r.Fields["ESSID"]
+		if target == "we" && (dbESSID == "" || isMaskedStars(dbESSID)) {
+			if realDB := wssidMap[vn]; realDB != "" {
+				dbESSID = realDB
+			}
+		}
 		entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault(target, r.No)]
-		essid, liveESSID, pendingReboot, clearCache := reconcileESSIDVault(r.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+		essid, liveESSID, pendingReboot, clearCache := reconcileESSIDVault(dbESSID, iwESSIDs[ifn], entry, hasEntry)
 		if clearCache {
 			rc.deletePendingSSID(target, r.No)
 		}
@@ -2173,14 +2212,55 @@ func (rc *RouterController) handleStatus(w http.ResponseWriter, r *http.Request)
 
 func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Request) {
 	auth := rc.getAuth()
-	weCfg, weCfgErr := rc.weExec("sendcmd 1 DB p WLANCfg")
-	iwOut, _ := rc.weExec("iwconfig")
+	rawWE, weCfgErr := rc.weExec(`sendcmd 1 DB p WLANCfg; echo "@@SEC:IWCFG@@"; iwconfig; echo "@@SEC:WSSID@@"; wlandiagcli show ssidinfo 2>/dev/null`)
+	weCfg := rawWE
+	iwOut := ""
+	wssidRaw := ""
+	if p1 := strings.SplitN(rawWE, "@@SEC:IWCFG@@", 2); len(p1) == 2 {
+		weCfg = p1[0]
+		if p2 := strings.SplitN(p1[1], "@@SEC:WSSID@@", 2); len(p2) == 2 {
+			iwOut = p2[0]
+			wssidRaw = p2[1]
+		} else {
+			iwOut = p1[1]
+		}
+	}
 	iwESSIDs := parseIWConfigESSIDs(iwOut)
+	wcfgRows := parseSendcmdXML(weCfg)
+	wssidMap := parseWlandDiagSSIDInfo(wssidRaw)
+	if len(wssidMap) > 0 {
+		var driftCands []weSSIDDriftCandidate
+		for _, row := range wcfgRows {
+			ifn := row.Fields["IfName"]
+			vn := row.Fields["ViewName"]
+			en := row.Fields["Enable"] == "1"
+			dbS := wssidMap[vn]
+			if !en || dbS == "" || iwESSIDs[ifn] == "" || dbS == iwESSIDs[ifn] {
+				continue
+			}
+			entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault("we", row.No)]
+			hasPendMatch := hasEntry && strings.TrimSpace(entry.ESSID) == dbS
+			driftCands = append(driftCands, weSSIDDriftCandidate{
+				Row:        row.No,
+				ViewName:   vn,
+				IfName:     ifn,
+				Enable:     en,
+				DBESSID:    dbS,
+				LiveESSID:  iwESSIDs[ifn],
+				HasPending: hasPendMatch,
+			})
+		}
+		if len(driftCands) > 0 {
+			if freshIW := rc.autoSyncWEDriftedSSIDs(driftCands); len(freshIW) > 0 {
+				iwESSIDs = freshIW
+			}
+		}
+	}
 
 	apBand := make(map[string]string)
 	ssidLabels := make([]string, 0)
 	ssidsOK := (weCfgErr == nil)
-	for _, row := range parseSendcmdXML(weCfg) {
+	for _, row := range wcfgRows {
 		ifn := row.Fields["IfName"]
 		vn := row.Fields["ViewName"]
 		if vn == "" {
@@ -2192,8 +2272,14 @@ func (rc *RouterController) handleWiFiClients(w http.ResponseWriter, r *http.Req
 		}
 		apBand[vn] = band
 		if row.Fields["Enable"] == "1" {
+			dbESSID := row.Fields["ESSID"]
+			if dbESSID == "" || isMaskedStars(dbESSID) {
+				if realDB := wssidMap[vn]; realDB != "" {
+					dbESSID = realDB
+				}
+			}
 			entry, hasEntry := auth.SSIDCache[pendingSSIDKeyVault("we", row.No)]
-			name, _, _, clearCache := reconcileESSIDVault(row.Fields["ESSID"], iwESSIDs[ifn], entry, hasEntry)
+			name, _, _, clearCache := reconcileESSIDVault(dbESSID, iwESSIDs[ifn], entry, hasEntry)
 			if clearCache {
 				rc.deletePendingSSID("we", row.No)
 			}

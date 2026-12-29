@@ -426,3 +426,80 @@ func buildWELiveWiFiPlan(changes []wifiDBChange, states map[int]weLiveRowState, 
 
 	return plan
 }
+
+type weSSIDDriftCandidate struct {
+	Row        int
+	ViewName   string
+	IfName     string
+	Enable     bool
+	DBESSID    string
+	LiveESSID  string
+	HasPending bool
+}
+
+func extractDiagDMVal(line, dmName string) string {
+	needle := `name="` + dmName + `"`
+	idx := strings.Index(line, needle)
+	if idx < 0 {
+		return ""
+	}
+	rest := line[idx+len(needle):]
+	vIdx := strings.Index(rest, `val="`)
+	if vIdx < 0 {
+		return ""
+	}
+	rest = rest[vIdx+5:]
+	endIdx := strings.IndexByte(rest, '"')
+	if endIdx < 0 {
+		return ""
+	}
+	return rest[:endIdx]
+}
+
+// parseWlandDiagSSIDInfo parses `wlandiagcli show ssidinfo` output on WE F670L,
+// mapping strictly by ViewName (e.g. "DEV.WIFI.AP5" -> "DOCARA") rather than Row No,
+// because wlandiagcli row numbering differs from WLANCfg row numbering.
+func parseWlandDiagSSIDInfo(raw string) map[string]string {
+	out := make(map[string]string)
+	for _, line := range strings.Split(raw, "\n") {
+		if !strings.Contains(line, `name="ViewName"`) || !strings.Contains(line, `name="ESSID"`) {
+			continue
+		}
+		vn := strings.TrimSpace(extractDiagDMVal(line, "ViewName"))
+		essid := strings.TrimSpace(extractDiagDMVal(line, "ESSID"))
+		if vn == "" || essid == "" || wifiLiveIsMasked(essid) {
+			continue
+		}
+		out[vn] = essid
+	}
+	return out
+}
+
+// buildWESSIDAutoSyncChanges returns WLANCfg ESSID updates for enabled WE interfaces
+// whose unmasked DB ESSID (from wlandiagcli) diverged from the live radio ESSID
+// (e.g. when WE Web UI reverted an SSID back to csp_wlan_config's stale RAM shadow).
+func buildWESSIDAutoSyncChanges(candidates []weSSIDDriftCandidate) []wifiDBChange {
+	var changes []wifiDBChange
+	seen := make(map[int]bool)
+	for _, c := range candidates {
+		if c.Row < 0 || c.Row > 9 || seen[c.Row] {
+			continue
+		}
+		if !c.Enable || c.HasPending {
+			continue
+		}
+		dbS := strings.TrimSpace(c.DBESSID)
+		liveS := strings.TrimSpace(c.LiveESSID)
+		if dbS == "" || wifiLiveIsMasked(dbS) || liveS == "" || dbS == liveS {
+			continue
+		}
+		seen[c.Row] = true
+		changes = append(changes, wifiDBChange{
+			Table: "WLANCfg",
+			Row:   c.Row,
+			Key:   "ESSID",
+			Val:   dbS,
+		})
+	}
+	return changes
+}

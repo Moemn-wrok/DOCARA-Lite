@@ -135,7 +135,7 @@ ensure_usb_and_vault() {
   fi
 }
 
-echo "=== $(date) DOCARA-Lite Watchdog v7.4.0-public started (PID $$) ===" > "$LOG"
+echo "=== $(date) DOCARA-Lite Watchdog v7.5.0-public started (PID $$) ===" > "$LOG"
 LAST_STATE=""
 WAIT_CNT=0
 

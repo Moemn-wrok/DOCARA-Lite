@@ -1488,13 +1488,26 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 	}
 
 	count := 0
+	regAffected := false // adminkick-pin
 	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
 	if req.IP != "" {
+		if sess, ok := p.sessions[req.IP]; ok {
+			if _, isReg := p.usersCfg[sess.Username]; isReg {
+				regAffected = true
+			} else {
+				p.markVouchersDirtyLocked(false)
+			}
+		}
 		if p.endSessionLocked(req.IP, "admin kick", true, upMap, dnMap) != nil {
 			count = 1
 		}
 	} else if req.Username != "" {
+		if _, isReg := p.usersCfg[req.Username]; isReg {
+			regAffected = true
+		} else {
+			p.markVouchersDirtyLocked(false)
+		}
 		var ips []string
 		for ip, s := range p.sessions {
 			if s.Username == req.Username {
@@ -1508,13 +1521,15 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 		p.eraseCookiesByUserLocked(req.Username)
 	}
 	if count > 0 || req.Username != "" {
-		p.markMTDirtyLocked(false, false)
+		if regAffected {
+			p.markMTDirtyLocked(false, false)
+		}
 		p.markStateDirtyLocked(true)
 	}
 	p.mu.Unlock()
 
 	p.drainFW()
-	if count > 0 {
+	if count > 0 && regAffected {
 		p.triggerPinUpdate()
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"ok": fmt.Sprintf("تم فصل %d جهاز ومسح الكوكيز الخاصة به", count)})
@@ -3409,7 +3424,9 @@ func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	p.drainFW()
 	setHotspotHTTPCookie(w, tok)
-	p.triggerPinUpdate()
+	if !isVoucher {
+		p.triggerPinUpdate()
+	}
 	log.Printf("Login success: user=%s dev=%s ip=%s mac=%s vpn_lock=%v (1-year cookie granted)",
 		sess.Username, sess.DeviceName, sess.IP, sess.MAC, sess.VPNLock)
 	http.Redirect(w, r, "/status", http.StatusFound)
@@ -3598,11 +3615,13 @@ func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 	var rec *LogoutReceipt
 	changed := false
+	regChanged := false // logout-pin
 	upMap, dnMap := p.readAcctCounters()
 
 	p.mu.Lock()
 	if sess, ok := p.sessions[ip]; ok {
 		uname := sess.Username
+		_, isReg := p.usersCfg[uname]
 		if kickAll {
 			var otherIPs []string
 			for dip, ds := range p.sessions {
@@ -3617,7 +3636,12 @@ func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 		} else {
 			rec = p.endSessionLocked(ip, "user logout", true, upMap, dnMap)
 		}
-		p.markMTDirtyLocked(false, false)
+		if isReg {
+			p.markMTDirtyLocked(false, false)
+			regChanged = true
+		} else {
+			p.markVouchersDirtyLocked(true)
+		}
 		p.markStateDirtyLocked(true)
 		changed = true
 	} else if prev, ok := p.logoutReceipts[ip]; ok {
@@ -3627,7 +3651,7 @@ func (p *Portal) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 	p.drainFW()
 	clearHotspotHTTPCookie(w)
-	if changed {
+	if changed && regChanged {
 		p.triggerPinUpdate()
 	}
 	if rec != nil {

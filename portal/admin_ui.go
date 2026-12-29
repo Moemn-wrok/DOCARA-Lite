@@ -201,6 +201,7 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
 
 <div class="tabs">
   <button class="tab act" onclick="showTab('t_users',this)">الحسابات والصلاحية</button>
+  <button class="tab" onclick="showTab('t_vouchers',this)">🎟️ الكروت (Vouchers) <span id="tab_v_cnt" class="pill-pri" style="margin-right:4px">0</span></button>
   <button class="tab" onclick="showTab('t_sess',this)">الأجهزة المتصلة</button>
   <button class="tab" onclick="showTab('t_routers',this)">تحكم الراوترين &amp; PON</button>
   <button class="tab" onclick="showTab('t_events',this)">سجل الأحداث والوقت</button>
@@ -225,6 +226,191 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
     <table>
       <thead><tr><th>الحساب</th><th>الحالة</th><th>الصلاحية الزمنية</th><th>حد السرعة</th><th>المستهلك</th><th>المتبقي</th><th>الإجمالي</th><th>أجهزة</th><th>تحكم سريع</th></tr></thead>
       <tbody id="users_tb"></tbody>
+    </table>
+  </div>
+</div>
+
+<!-- TAB 1B: ISOLATED VOUCHERS MANAGER (USER MANAGER STYLE) -->
+<div id="t_vouchers" class="panel">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+    <div>
+      <strong>🎟️ نظام توليد وإدارة الكروت المعزول (User Manager — <span class="ltr">vouchers.json</span>)</strong>
+      <div class="set-desc">ملف معزول بالكامل على فلاشة الخزنة بعيداً عن الحسابات العادية والرسالة المثبتة، مع حذف تلقائي فور انتهاء الكوتة أو الوقت.</div>
+    </div>
+    <div class="row-btns">
+      <button type="button" class="b-blue" onclick="toggleVoucherGen()">➕ توليد كروت جديدة</button>
+      <button type="button" class="b-purple" onclick="printVouchers()">🖨️ طباعة المحدد / الكل</button>
+      <button type="button" class="b-amber" onclick="copyVoucherCodes()">📋 نسخ الأكواد</button>
+      <button type="button" class="b-gray" onclick="loadVouchers()">🔄 تحديث</button>
+    </div>
+  </div>
+
+  <div class="stats" id="v_stats_bar" style="margin-bottom:12px">
+    <div class="stat"><div class="k">إجمالي الكروت</div><div class="v" id="vst_tot">0</div></div>
+    <div class="stat"><div class="k">جاهز (غير مستخدم)</div><div class="v" style="color:#38bdf8" id="vst_unused">0</div></div>
+    <div class="stat"><div class="k">متصل الآن</div><div class="v" style="color:#4ade80" id="vst_online">0</div></div>
+    <div class="stat"><div class="k">مستخدم (أوفلاين)</div><div class="v" style="color:#fbbf24" id="vst_active">0</div></div>
+    <div class="stat"><div class="k">معطّل</div><div class="v" style="color:#f87171" id="vst_dis">0</div></div>
+    <div class="stat"><div class="k">ملف الفلاشة</div><div class="v ltr" style="font-size:13px" id="vst_file">vouchers.json</div></div>
+  </div>
+
+  <div id="v_gen_box" class="sec-box" style="border-color:rgba(56,189,248,.38)">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      <h3 style="margin:0;color:#38bdf8">⚡ مولّد الكروت العشوائية (1 إلى 1000 كرت دفعة واحدة)</h3>
+      <button type="button" class="b-gray" onclick="toggleVoucherGen()">إخفاء / إظهار</button>
+    </div>
+    <div class="ka-presets" style="margin-bottom:10px">
+      <span>باقات سريعة:</span>
+      <button type="button" class="b-blue" onclick="setVoucherPreset(500,'mb',1,0,0,5,2)">500MB • يوم</button>
+      <button type="button" class="b-blue" onclick="setVoucherPreset(1,'gb',1,0,0,8,3)">1GB • يوم</button>
+      <button type="button" class="b-blue" onclick="setVoucherPreset(2,'gb',3,0,0,10,4)">2GB • 3 أيام</button>
+      <button type="button" class="b-blue" onclick="setVoucherPreset(5,'gb',7,0,0,15,5)">5GB • أسبوع</button>
+      <button type="button" class="b-purple" onclick="setVoucherPreset(0,'unlimited',0,1,0,6,2)">ساعة مفتوح (وقت فقط)</button>
+      <button type="button" class="b-purple" onclick="setVoucherPreset(0,'unlimited',0,0,30,6,2)">30 دقيقة مفتوح</button>
+    </div>
+    <div class="form-grid">
+      <div>
+        <label>عدد الكروت (1 – 1000)</label>
+        <input id="vg_count" type="number" min="1" max="1000" value="10" style="direction:ltr">
+      </div>
+      <div>
+        <label>اسم المجموعة / الباقة (Batch)</label>
+        <input id="vg_batch" placeholder="اتركه فارغاً للتسمية التلقائية بالتاريخ" style="direction:ltr">
+      </div>
+      <div>
+        <label>بادئة الكود (Prefix اختياري)</label>
+        <input id="vg_prefix" placeholder="مثال: V- أو NET-" maxlength="12" style="direction:ltr">
+      </div>
+      <div>
+        <label>طول الكود العشوائي (4 – 16)</label>
+        <input id="vg_len" type="number" min="4" max="16" value="6" style="direction:ltr">
+      </div>
+      <div>
+        <label>نوع رموز الكود</label>
+        <select id="vg_charset">
+          <option value="alnum_upper">أحرف كبيرة وأرقام واضحة (مُوصى به)</option>
+          <option value="digits">أرقام فقط (0–9)</option>
+          <option value="lower">أحرف صغيرة وأرقام</option>
+        </select>
+      </div>
+      <div>
+        <label>وضع كلمة المرور</label>
+        <select id="vg_passmode" onchange="toggleVoucherPassLen()">
+          <option value="none">كود فقط بدون باسورد (أسهل للموبايل)</option>
+          <option value="same">نفس الكود (User = Pass)</option>
+          <option value="random">أرقام عشوائية منفصلة</option>
+        </select>
+      </div>
+      <div id="vg_passlen_wrap" style="display:none">
+        <label>طول كلمة المرور العشوائية (4 – 16)</label>
+        <input id="vg_passlen" type="number" min="4" max="16" value="4" style="direction:ltr">
+      </div>
+      <div>
+        <label>الكوتة (الكمية + الوحدة)</label>
+        <div style="display:flex;gap:6px">
+          <input id="vg_qval" type="number" step="0.1" min="0" value="1" style="direction:ltr;flex:1">
+          <select id="vg_qunit" onchange="toggleVoucherQuotaVal()" style="width:140px">
+            <option value="gb">جيجا (GB)</option>
+            <option value="mb">ميجا (MB)</option>
+            <option value="unlimited">مفتوح (وقت فقط ∞)</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <label>مدة الصلاحية (أيام / ساعات / دقائق)</label>
+        <div style="display:flex;gap:6px">
+          <input id="vg_days" type="number" min="0" value="1" placeholder="أيام" title="الأيام" style="direction:ltr">
+          <input id="vg_hrs" type="number" min="0" value="0" placeholder="ساعات" title="الساعات" style="direction:ltr">
+          <input id="vg_mins" type="number" min="0" value="0" placeholder="دقائق" title="الدقائق" style="direction:ltr">
+        </div>
+        <span class="set-desc">أيام | ساعات | دقائق (اترك الكل 0 لمدة مفتوحة مع كوتة محددة).</span>
+      </div>
+      <div>
+        <label>السرعة (تحميل / رفع Mbps — 0 مفتوحة)</label>
+        <div style="display:flex;gap:6px">
+          <input id="vg_dl" type="number" step="0.1" min="0" value="0" placeholder="تحميل" title="سرعة التحميل Mbps" style="direction:ltr">
+          <input id="vg_ul" type="number" step="0.1" min="0" value="0" placeholder="رفع" title="سرعة الرفع Mbps" style="direction:ltr">
+        </div>
+      </div>
+      <div>
+        <label>أقصى أجهزة متزامنة للكرت</label>
+        <input id="vg_shared" type="number" min="1" max="50" value="1" style="direction:ltr">
+      </div>
+    </div>
+    <div class="toggles-grid" style="margin-top:8px">
+      <div class="tog-item"><label><input id="vg_start_first" type="checkbox" checked> بدء عدّاد الوقت من أول تسجيل دخول فعلي للكرت</label></div>
+      <div class="tog-item"><label><input id="vg_autodel" type="checkbox" checked> حذف الكرت تلقائياً فور استنفاد الكوتة أو انتهاء الوقت</label></div>
+      <div class="tog-item"><label><input id="vg_vpn" type="checkbox"> قفل VPN (كرت باقة PS / ألعاب فقط)</label></div>
+    </div>
+    <div class="row-btns" style="margin-top:12px">
+      <button type="button" class="b-green" style="flex:1;padding:10px" onclick="generateVouchers()">⚡ توليد وحفظ الكروت فوراً على الفلاشة</button>
+    </div>
+  </div>
+
+  <div class="sec-box" style="margin-bottom:10px">
+    <div class="form-grid" style="margin-bottom:8px">
+      <div>
+        <label>بحث في الكروت أو المجموعات</label>
+        <input id="vf_search" placeholder="ابحث بالكود أو اسم الباقة..." oninput="renderVouchersTable()" style="direction:ltr">
+      </div>
+      <div>
+        <label>تصفية حسب المجموعة (Batch)</label>
+        <select id="vf_batch" onchange="renderVouchersTable()"><option value="all">كل المجموعات</option></select>
+      </div>
+      <div>
+        <label>تصفية حسب الحالة</label>
+        <select id="vf_status" onchange="renderVouchersTable()">
+          <option value="all">كل الحالات</option>
+          <option value="unused">جاهز (غير مستخدم)</option>
+          <option value="online">متصل الآن</option>
+          <option value="active">مستخدم (أوفلاين)</option>
+          <option value="disabled">معطّل</option>
+        </select>
+      </div>
+      <div>
+        <label>عدد الصفوف بالعرض</label>
+        <select id="vf_limit" onchange="renderVouchersTable()">
+          <option value="100">100 كرت</option>
+          <option value="250">250 كرت</option>
+          <option value="500">500 كرت</option>
+          <option value="0">عرض الكل</option>
+        </select>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+      <div class="row-btns">
+        <span id="v_sel_badge" class="pill-pri">المحدد: 0 كرت</span>
+        <button type="button" class="b-gray" onclick="selectAllFilteredVouchers(true)">تحديد كل المطابق</button>
+        <button type="button" class="b-gray" onclick="selectAllFilteredVouchers(false)">إلغاء التحديد</button>
+      </div>
+      <div class="row-btns">
+        <button type="button" class="b-red" onclick="voucherBulkAction('delete_selected')">🗑️ حذف المحدد</button>
+        <button type="button" class="b-amber" onclick="voucherBulkAction('toggle_selected', true)">⏸️ تعطيل المحدد</button>
+        <button type="button" class="b-green" onclick="voucherBulkAction('toggle_selected', false)">▶️ تفعيل المحدد</button>
+        <button type="button" class="b-gray" onclick="voucherBulkAction('kick_selected')">⏏️ فصل المحدد</button>
+        <button type="button" class="b-amber" onclick="voucherBulkAction('delete_unused')">🧹 حذف غير المستخدم</button>
+        <button type="button" class="b-red" onclick="voucherBulkAction('delete_batch')">📦 حذف المجموعة</button>
+        <button type="button" class="b-red" onclick="voucherBulkAction('delete_all')">💣 حذف كل الكروت</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="tbl-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th style="width:34px"><input type="checkbox" id="v_chk_all" onchange="toggleVisibleVouchersChk(this.checked)" style="width:16px;height:16px"></th>
+          <th>كود الكرت / الباسورد</th>
+          <th>المجموعة</th>
+          <th>الحالة</th>
+          <th>الاستهلاك / الباقة</th>
+          <th>السرعة</th>
+          <th>الصلاحية / المتبقي</th>
+          <th>الخصائص</th>
+          <th>إجراء</th>
+        </tr>
+      </thead>
+      <tbody id="vouchers_tb"></tbody>
     </table>
   </div>
 </div>
@@ -604,13 +790,14 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
       </select>
     </div>
     <div>
-      <label>الحفظ الدوري على الفلاشة (دقيقة)</label>
-      <div style="display:flex;gap:6px;align-items:center">
-        <input type="checkbox" id="ev_save_en" style="width:18px;height:18px">
-        <input type="number" id="ev_save_min" min="1" max="1440" value="15" style="direction:ltr">
+      <label>الحفظ الدوري (دقيقة) &amp; أقصى سجل بالرام (10–2000)</label>
+      <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+        <input type="checkbox" id="ev_save_en" style="width:18px;height:18px" title="تفعيل الحفظ الدوري على الفلاشة">
+        <input type="number" id="ev_save_min" min="1" max="1440" value="15" style="direction:ltr;width:85px" title="كل كم دقيقة">
+        <input type="number" id="ev_max_ram" min="10" max="2000" value="400" style="direction:ltr;width:95px" title="أقصى عدد سجلات في الرام">
         <button class="b-green" onclick="saveEventLogCfg()">حفظ</button>
       </div>
-      <span class="set-desc">يحفظ سجل الرام تلقائياً في ملف <span class="bidi">events_log.json</span> على الفلاشة لحمايته عند قطع الكهرباء.</span>
+      <span class="set-desc">يحفظ السجل في <span class="bidi">events_log.json</span> ويقصّ الرام تلقائياً عند تجاوز الحد المحدد لتفريغ الذاكرة.</span>
     </div>
   </div>
   <div class="tbl-wrap">
@@ -837,6 +1024,15 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
       </div>
       <div><label>تحديث الرسالة المثبتة كل (ثانية)</label><input id="set_pin_sec" type="number" min="15" max="3600" style="direction:ltr"><span class="set-desc">الفاصل الزمني بين تحديثات الرسالة المثبتة على تليجرام عند تغير الاستهلاك.</span></div>
       <div><label>مهلة Keepalive Timeout (ثانية — 0 تعطيل، أدنى 5)</label><input id="set_keepalive_sec" type="number" min="0" max="86400" style="direction:ltr"><span class="set-desc">فصل الجلسة تلقائياً لو اختفى الجهاز من الشبكة (عبر فحص ARP الحقيقي) لمدة تتجاوز هذه المهلة.</span></div>
+      <div><label>الحد الأقصى لسجل الأحداث بالرام (10 – 2000)</label><input id="set_ev_max_ram" type="number" min="10" max="2000" value="400" style="direction:ltr"><span class="set-desc">يحذف أقدم الأحداث تلقائياً من الرام عند تجاوز هذا العدد لتفريغ الذاكرة دورياً.</span></div>
+    </div>
+    <div class="ka-presets" style="margin-bottom:6px">
+      <span>ضبط سريع لحد السجل بالرام:</span>
+      <button type="button" class="b-blue" onclick="setEventMaxRAMPreset(50)">50</button>
+      <button type="button" class="b-blue" onclick="setEventMaxRAMPreset(100)">100</button>
+      <button type="button" class="b-blue" onclick="setEventMaxRAMPreset(200)">200</button>
+      <button type="button" class="b-blue" onclick="setEventMaxRAMPreset(400)">400</button>
+      <button type="button" class="b-blue" onclick="setEventMaxRAMPreset(1000)">1000</button>
     </div>
     <div class="ka-presets">
       <span>ضبط سريع لـ Keepalive:</span>

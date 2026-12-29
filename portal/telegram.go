@@ -330,9 +330,17 @@ func (p *Portal) bootRecoverFromTelegram() {
 // --- Instant Login & Logout Alert Builders (Dual Format + WiFi Signal + Calendar Expiry + Cairo Time) ---
 
 func (p *Portal) buildLoginAlertLocked(sess *Session) string {
-	ucfg := p.usersCfg[sess.Username]
+	ucfg, totUsed, totQuota, isVoucher, _ := p.lookupAccountLocked(sess.Username)
 	mode := "Main Quota"
-	if isPSUser(sess.Username, ucfg) {
+	if isVoucher {
+		mode = "Voucher"
+		if ucfg.VPNLock {
+			mode = "Voucher (VPN Locked)"
+		}
+		if v, ok := p.vouchers[sess.Username]; ok && v != nil && v.Batch != "" {
+			mode += " [" + v.Batch + "]"
+		}
+	} else if isPSUser(sess.Username, ucfg) {
 		mode = "PS Quota (VPN Locked)"
 	}
 
@@ -387,14 +395,9 @@ func (p *Portal) buildLoginAlertLocked(sess *Session) string {
 		devCount = 1
 	}
 
-	ust := p.state.Users[sess.Username]
-	var totQuota, totUsed, rem uint64
-	if ust != nil {
-		totQuota = ust.QuotaBytes
-		totUsed = ust.UsedBytes
-		if totQuota > totUsed {
-			rem = totQuota - totUsed
-		}
+	var rem uint64
+	if totQuota > totUsed {
+		rem = totQuota - totUsed
 	}
 
 	allSess := activeSessBytes
@@ -412,6 +415,13 @@ func (p *Portal) buildLoginAlertLocked(sess *Session) string {
 			devCount, firstUp, formatF3(allSess))
 	}
 
+	quotaStr := formatF3(totQuota)
+	remStr := formatF3(rem)
+	if isVoucher && totQuota == 0 {
+		quotaStr = "Unlimited (Time-Only)"
+		remStr = "Unlimited (Time-Only)"
+	}
+
 	return fmt.Sprintf(
 		"New Login [%s]\nUser: %s\nMode: %s%s%s\nIP: %s\nMAC: %s\nDevice: %s%s\n%s\nTotal Quota:\n%s\nTotal Used:\n%s\nRemaining Quota:\n%s",
 		p.nowCairoLocked().Format("15:04:05"),
@@ -424,9 +434,9 @@ func (p *Portal) buildLoginAlertLocked(sess *Session) string {
 		sess.DeviceName,
 		sigLine,
 		devInfo,
-		formatF3(totQuota),
+		quotaStr,
 		formatF3(totUsed),
-		formatF3(rem),
+		remStr,
 	)
 }
 
@@ -435,6 +445,12 @@ func (p *Portal) buildLogoutAlertLocked(rec *LogoutReceipt, stillOnline int) str
 	if rec.ShowAllSess {
 		allLine = fmt.Sprintf("\nAll Devices Session Total (Still Online: %d):\n%s",
 			stillOnline, formatF3(rec.AllSessBytes))
+	}
+	loQuotaStr := formatF3(rec.TotQuotaBytes)
+	loRemStr := formatF3(rec.RemBytes)
+	if rec.TotQuotaBytes == 0 {
+		loQuotaStr = "Unlimited (Time-Only)"
+		loRemStr = "Unlimited (Time-Only)"
 	}
 	return fmt.Sprintf(
 		"Logout Alert [%s]\nUser: %s\nIP: %s\nMAC: %s\nDevice: %s\nCause: %s\nSession Uptime: %s\nDevice Consumption:\n%s%s\nTotal Quota:\n%s\nTotal Used:\n%s\nRemaining Quota:\n%s",
@@ -447,9 +463,9 @@ func (p *Portal) buildLogoutAlertLocked(rec *LogoutReceipt, stillOnline int) str
 		rec.Uptime,
 		formatF3(rec.DevSessBytes),
 		allLine,
-		formatF3(rec.TotQuotaBytes),
+		loQuotaStr,
 		formatF3(rec.TotUsedBytes),
-		formatF3(rec.RemBytes),
+		loRemStr,
 	)
 }
 

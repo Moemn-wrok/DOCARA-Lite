@@ -339,10 +339,11 @@ func (p *Portal) loadEventsFromVault() {
 	if err := json.Unmarshal(raw, &saved); err != nil || len(saved) == 0 {
 		return
 	}
-	if len(saved) > maxRamEvents {
-		saved = saved[len(saved)-maxRamEvents:]
-	}
 	p.mu.Lock()
+	maxCap := p.maxRamEventsLocked()
+	if len(saved) > maxCap {
+		saved = saved[len(saved)-maxCap:]
+	}
 	var maxID int64
 	for i := range saved {
 		saved[i].BootSec = 0
@@ -351,9 +352,7 @@ func (p *Portal) loadEventsFromVault() {
 		}
 	}
 	p.events = append(saved, p.events...)
-	if len(p.events) > maxRamEvents {
-		p.events = p.events[len(p.events)-maxRamEvents:]
-	}
+	p.trimEventsLocked()
 	if maxID >= p.nextEventID {
 		p.nextEventID = maxID
 		for i := range p.events {
@@ -787,7 +786,7 @@ func (p *Portal) clearVFPendingSSID(row int) {
 func captureLocalVFLiveESSIDByRow() map[int]string {
 	res := make(map[int]string)
 	iwOut, _ := runCmd("iwconfig")
-	iwMap := parseLocalIWESSIDs(iwOut)
+	iwMap := mergeLocalMT7916SSIDs(parseLocalIWESSIDs(iwOut))
 	cfgOut, err := runCmd("sendcmd", "1", "DB", "p", "WLANCfg")
 	if err != nil {
 		return res

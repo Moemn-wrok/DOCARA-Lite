@@ -279,6 +279,7 @@ function showTab(id, btn){
   document.getElementById(id).classList.add('act');
   if(btn) btn.classList.add('act');
   if(id === 't_dhcp'){ loadDHCP(); }
+  if(id === 't_vouchers'){ loadVouchers(); }
   if(id === 't_events'){ loadEvents(); }
   if(id === 't_ota'){ loadOTAStatus(); }
   if(id === 't_routers'){
@@ -466,6 +467,8 @@ async function loadOverview(force){
       tgHint.textContent = 'لم يتم ضبط توكن بوت التليجرام بعد — أدخل التوكن والـ Chat ID للتفعيل الفوري.';
     }
 
+    var vCntEl = document.getElementById('tab_v_cnt');
+    if(vCntEl && d.vouchers_count !== undefined){ vCntEl.textContent = d.vouchers_count; }
     if(!settingsLoaded){
       var bEl = document.getElementById('set_brand');
       if(bEl) bEl.value = d.brand_subtitle || 'HOME WI-FI';
@@ -474,6 +477,8 @@ async function loadOverview(force){
       document.getElementById('set_autosync').checked = !!d.auto_sync;
       document.getElementById('set_pin_sec').value = d.pin_interval_sec || 60;
       document.getElementById('set_keepalive_sec').value = kaSec;
+      var evMaxEl = document.getElementById('set_ev_max_ram');
+      if(evMaxEl) evMaxEl.value = d.event_log_max_ram || 400;
       document.getElementById('set_tg_chat_id').value = d.telegram_chat_id || '';
       var pChk = document.getElementById('set_tg_ping');
       if(pChk) pChk.checked = (d.telegram_ping_enabled !== false);
@@ -769,6 +774,12 @@ function saveSettings(){
     toast('مهلة Keepalive يجب أن تكون 0 (تعطيل) أو بين 5 و 86400 ثانية', true);
     return;
   }
+  var evMaxEl = document.getElementById('set_ev_max_ram');
+  var evMaxVal = evMaxEl ? parseInt(evMaxEl.value, 10) : 400;
+  if(isNaN(evMaxVal) || evMaxVal < 10 || evMaxVal > 2000){
+    toast('الحد الأقصى لسجل الأحداث في الرام يجب أن يكون بين 10 و 2000', true);
+    return;
+  }
   apiPost('/admin/api/settings', {
     brand_subtitle: (document.getElementById('set_brand') ? document.getElementById('set_brand').value.trim() : ''),
     admin_user: document.getElementById('set_user').value.trim(),
@@ -776,6 +787,7 @@ function saveSettings(){
     auto_sync: document.getElementById('set_autosync').checked,
     pin_interval_sec: parseInt(document.getElementById('set_pin_sec').value, 10) || 60,
     keepalive_timeout_sec: kaVal,
+    event_log_max_ram: evMaxVal,
     telegram_ping_enabled: document.getElementById('set_tg_ping').checked,
     telegram_token: document.getElementById('set_tg_token').value.trim(),
     telegram_chat_id: document.getElementById('set_tg_chat_id').value.trim(),
@@ -925,17 +937,21 @@ async function loadEvents(){
   var fr = document.getElementById('ev_f_router').value;
   var fc = document.getElementById('ev_f_cat').value;
   try{
-    var r = await fetch('/admin/api/events?router=' + encodeURIComponent(fr) + '&category=' + encodeURIComponent(fc) + '&limit=250', {cache:'no-store'});
+    var r = await fetch('/admin/api/events?router=' + encodeURIComponent(fr) + '&category=' + encodeURIComponent(fc) + '&limit=500', {cache:'no-store'});
     if(r.status === 401){ window.location.href='/admin/login'; return; }
     var d = await r.json();
     if(!d.ok) return;
     document.getElementById('ev_save_en').checked = !!d.save_enabled;
     document.getElementById('ev_save_min').value = d.save_min || 15;
+    var evMaxInp = document.getElementById('ev_max_ram');
+    if(evMaxInp) evMaxInp.value = d.max_ram || 400;
+    var setEvMax = document.getElementById('set_ev_max_ram');
+    if(setEvMax && d.max_ram) setEvMax.value = d.max_ram;
     document.getElementById('ev_time_banner').innerHTML =
       '🕒 توقيت القاهرة الآن: <b class="ltr">' + escHtml(d.cairo_time) + '</b> | ' +
       'المزامنة: <b>' + (d.time_synced ? ('✓ ' + escHtml(d.time_source)) : 'بانتظار الإنترنت') + '</b> | ' +
       'ساعة راوتر WE: <b>' + (d.we_time_synced ? '✓ متزامنة' : 'قيد المزامنة') + '</b> | ' +
-      'أحداث الرام: <b>' + d.total_ram + '</b>' + (d.dirty ? ' (غير محفوظة على الفلاشة بعد)' : ' (محفوظة ✓)');
+      'أحداث الرام: <b>' + d.total_ram + ' / ' + (d.max_ram || 400) + '</b>' + (d.dirty ? ' (غير محفوظة على الفلاشة بعد)' : ' (محفوظة ✓)');
     var list = d.events || [];
     document.getElementById('events_tb').innerHTML = list.map(function(e){
       var rCls = e.router === 'we' ? 'pill-pur' : (e.router === 'vf' ? 'pill-pri' : 'pill-off');
@@ -955,12 +971,23 @@ async function eventAction(act){
   if(ok) loadEvents();
 }
 async function saveEventLogCfg(){
+  var evMaxInp = document.getElementById('ev_max_ram');
+  var maxRam = evMaxInp ? parseInt(evMaxInp.value, 10) : 400;
+  if(isNaN(maxRam) || maxRam < 10 || maxRam > 2000){
+    toast('الحد الأقصى لسجل الأحداث في الرام يجب أن يكون بين 10 و 2000', true);
+    return;
+  }
   var ok = await apiPost('/admin/api/events/action', {
     action: 'set_save_cfg',
     enabled: document.getElementById('ev_save_en').checked,
-    interval_min: parseInt(document.getElementById('ev_save_min').value, 10) || 15
+    interval_min: parseInt(document.getElementById('ev_save_min').value, 10) || 15,
+    max_ram: maxRam
   });
-  if(ok) loadEvents();
+  if(ok){
+    var sEl = document.getElementById('set_ev_max_ram');
+    if(sEl) sEl.value = maxRam;
+    loadEvents();
+  }
 }
 
 // --- Verified Wi-Fi Value Maps (Zero Guessing — Directly from ZTE H1601P V9 & F670L Firmware) ---
@@ -2858,4 +2885,406 @@ setInterval(function(){
   loadOverview();
   if(curTab === 't_events') loadEvents();
 }, 3500);
+// --- v7.5 Event Log Max RAM Preset & Isolated Vouchers Manager (User Manager Style) ---
+function escVCode(s){
+  return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+}
+
+function setEventMaxRAMPreset(n){
+  var el = document.getElementById('set_ev_max_ram');
+  if(el) el.value = n;
+  var el2 = document.getElementById('ev_max_ram');
+  if(el2) el2.value = n;
+  toast('تم ضبط حد سجل الرام إلى ' + n + ' — اضغط «حفظ الإعدادات» للتطبيق الفوري', false);
+}
+
+var vouchersListCache = [];
+var selectedVoucherCodes = {};
+
+function toggleVoucherGen(){
+  var box = document.getElementById('v_gen_box');
+  if(!box) return;
+  box.style.display = (box.style.display === 'none') ? '' : 'none';
+}
+
+function toggleVoucherPassLen(){
+  var m = document.getElementById('vg_passmode').value;
+  var w = document.getElementById('vg_passlen_wrap');
+  if(w) w.style.display = (m === 'random') ? '' : 'none';
+}
+
+function toggleVoucherQuotaVal(){
+  var u = document.getElementById('vg_qunit').value;
+  var inp = document.getElementById('vg_qval');
+  if(!inp) return;
+  if(u === 'unlimited'){
+    inp.value = '0';
+    inp.disabled = true;
+  } else {
+    inp.disabled = false;
+    if(parseFloat(inp.value) <= 0) inp.value = (u === 'mb') ? '500' : '1';
+  }
+}
+
+function setVoucherPreset(qVal, qUnit, d, h, m, dl, ul){
+  document.getElementById('vg_qunit').value = qUnit;
+  toggleVoucherQuotaVal();
+  if(qUnit !== 'unlimited') document.getElementById('vg_qval').value = qVal;
+  document.getElementById('vg_days').value = d;
+  document.getElementById('vg_hrs').value = h;
+  document.getElementById('vg_mins').value = m;
+  document.getElementById('vg_dl').value = dl;
+  document.getElementById('vg_ul').value = ul;
+  toast('تم تعبئة الباقة السريعة — حدد العدد واضغط «توليد وحفظ الكروت»', false);
+}
+
+function updateVoucherSelectionBadge(){
+  var cnt = 0;
+  for(var k in selectedVoucherCodes){
+    if(Object.prototype.hasOwnProperty.call(selectedVoucherCodes, k) && selectedVoucherCodes[k]) cnt++;
+  }
+  var b = document.getElementById('v_sel_badge');
+  if(b) b.textContent = 'المحدد: ' + cnt + ' كرت';
+}
+
+function getFilteredVouchers(){
+  var q = (document.getElementById('vf_search') ? document.getElementById('vf_search').value : '').trim().toLowerCase();
+  var b = document.getElementById('vf_batch') ? document.getElementById('vf_batch').value : 'all';
+  var st = document.getElementById('vf_status') ? document.getElementById('vf_status').value : 'all';
+  return vouchersListCache.filter(function(v){
+    if(b !== 'all' && (v.batch || '') !== b) return false;
+    if(st !== 'all' && v.status !== st) return false;
+    if(q){
+      var hay = ((v.code || '') + ' ' + (v.batch || '') + ' ' + (v.password || '')).toLowerCase();
+      if(hay.indexOf(q) < 0) return false;
+    }
+    return true;
+  });
+}
+
+function toggleVoucherRowChk(code, checked){
+  if(checked) selectedVoucherCodes[code] = true;
+  else delete selectedVoucherCodes[code];
+  updateVoucherSelectionBadge();
+}
+
+function toggleVisibleVouchersChk(checked){
+  var lim = parseInt((document.getElementById('vf_limit') ? document.getElementById('vf_limit').value : '100'), 10) || 0;
+  var filtered = getFilteredVouchers();
+  var slice = (lim > 0 && filtered.length > lim) ? filtered.slice(0, lim) : filtered;
+  slice.forEach(function(v){
+    if(checked) selectedVoucherCodes[v.code] = true;
+    else delete selectedVoucherCodes[v.code];
+  });
+  renderVouchersTable();
+}
+
+function selectAllFilteredVouchers(checked){
+  var filtered = getFilteredVouchers();
+  if(!checked){
+    selectedVoucherCodes = {};
+  } else {
+    filtered.forEach(function(v){ selectedVoucherCodes[v.code] = true; });
+  }
+  renderVouchersTable();
+}
+
+function getSelectedVoucherList(){
+  var arr = [];
+  for(var k in selectedVoucherCodes){
+    if(Object.prototype.hasOwnProperty.call(selectedVoucherCodes, k) && selectedVoucherCodes[k]) arr.push(k);
+  }
+  return arr;
+}
+
+async function loadVouchers(){
+  try{
+    var r = await fetch('/admin/api/vouchers', {cache:'no-store'});
+    if(r.status === 401){ window.location.href='/admin/login'; return; }
+    var d = await r.json();
+    if(!d.ok) return;
+    vouchersListCache = d.vouchers || [];
+
+    var validMap = {};
+    vouchersListCache.forEach(function(v){ validMap[v.code] = true; });
+    for(var k in selectedVoucherCodes){
+      if(!validMap[k]) delete selectedVoucherCodes[k];
+    }
+
+    var elTot = document.getElementById('vst_tot');
+    if(elTot) elTot.textContent = d.total || 0;
+    var elUn = document.getElementById('vst_unused');
+    if(elUn) elUn.textContent = d.unused || 0;
+    var elOn = document.getElementById('vst_online');
+    if(elOn) elOn.textContent = d.online || 0;
+    var elAc = document.getElementById('vst_active');
+    if(elAc) elAc.textContent = d.active || 0;
+    var elDi = document.getElementById('vst_dis');
+    if(elDi) elDi.textContent = d.disabled || 0;
+    var elFi = document.getElementById('vst_file');
+    if(elFi) elFi.textContent = (d.file || 'vouchers.json') + ' (v' + (d.version || 0) + ')';
+    var vTabCnt = document.getElementById('tab_v_cnt');
+    if(vTabCnt) vTabCnt.textContent = d.total || 0;
+
+    var bSel = document.getElementById('vf_batch');
+    if(bSel){
+      var prevB = bSel.value || 'all';
+      var opts = '<option value="all">كل المجموعات (' + (d.total || 0) + ')</option>';
+      (d.batches || []).forEach(function(b){
+        opts += '<option value="' + escHtml(b.name) + '">' + escHtml(b.name) + ' (' + b.count + ')</option>';
+      });
+      bSel.innerHTML = opts;
+      bSel.value = prevB;
+      if(bSel.value !== prevB) bSel.value = 'all';
+    }
+    renderVouchersTable();
+  }catch(e){}
+}
+
+function renderVouchersTable(){
+  var tb = document.getElementById('vouchers_tb');
+  if(!tb) return;
+  var filtered = getFilteredVouchers();
+  var lim = parseInt((document.getElementById('vf_limit') ? document.getElementById('vf_limit').value : '100'), 10) || 0;
+  var visible = (lim > 0 && filtered.length > lim) ? filtered.slice(0, lim) : filtered;
+
+  var allVisChecked = visible.length > 0;
+  visible.forEach(function(v){ if(!selectedVoucherCodes[v.code]) allVisChecked = false; });
+  var chkAll = document.getElementById('v_chk_all');
+  if(chkAll) chkAll.checked = allVisChecked;
+  updateVoucherSelectionBadge();
+
+  if(!visible.length){
+    tb.innerHTML = '<tr><td colspan="9" style="color:#64748b;padding:18px">لا توجد كروت مطابقة — استخدم مولّد الكروت بالأعلى لإنشاء دفعة جديدة</td></tr>';
+    return;
+  }
+
+  var html = visible.map(function(v){
+    var isSel = !!selectedVoucherCodes[v.code];
+    var safeC = escVCode(v.code);
+    var stBadge = '<span class="pill-pri">جاهز</span>';
+    if(v.status === 'online') stBadge = '<span class="pill-on">متصل (' + v.online + ')</span>';
+    else if(v.status === 'active') stBadge = '<span class="pill-warn">مستخدم (أوفلاين)</span>';
+    else if(v.status === 'disabled') stBadge = '<span class="pill-err">معطّل</span>';
+    else if(v.status === 'expired') stBadge = '<span class="pill-err">منتهي الوقت</span>';
+    else if(v.status === 'exhausted') stBadge = '<span class="pill-err">نفدت الكوتة</span>';
+
+    var pwLine = v.password
+      ? '<div class="sub-line ltr" style="color:#94a3b8;font-size:11px">Pass: <b>' + escHtml(v.password) + '</b></div>'
+      : '<div class="sub-line" style="color:#38bdf8;font-size:11px">كود فقط (بدون باسورد)</div>';
+
+    var quotaCell = v.unlimited_data
+      ? '<span class="pill-pur">مفتوح ∞</span><div class="ltr" style="font-size:11px;color:#94a3b8">مستهلك: ' + escHtml(v.used_exact) + '</div>'
+      : '<div class="ltr" style="font-size:12px"><b>' + escHtml(v.used_exact) + '</b> / ' + escHtml(v.total_exact) + '</div>' +
+        '<div class="bar" style="margin:3px 0"><div class="fill ' + (v.percent>=100?'full':(v.percent>=85?'warn':'')) + '" style="width:' + v.percent + '%"></div></div>' +
+        '<div class="ltr" style="font-size:11px;color:#7dd3fc">متبقي: ' + escHtml(v.rem_exact) + '</div>';
+
+    var expCell = '<span class="pill-off">' + escHtml(v.expiry_rem_str || 'مفتوحة') + '</span>';
+    if(v.expiry_date_str){
+      expCell = '<div style="font-size:12px;color:#fcd34d">' + escHtml(v.expiry_rem_str) + '</div><div class="ltr" style="font-size:11px;color:#94a3b8">' + escHtml(v.expiry_date_str) + '</div>';
+    }
+
+    var flags = [];
+    flags.push('<span class="pill-off">' + (v.shared_users || 1) + ' جهاز</span>');
+    if(v.auto_delete) flags.push('<span class="pill-on" title="حذف تلقائي عند الانتهاء">حذف تلقائي</span>');
+    if(v.vpn_lock) flags.push('<span class="pill-pur">VPN-PS</span>');
+
+    var toggleAct = v.disabled ? 'false' : 'true';
+    var toggleLbl = v.disabled ? '▶️' : '⏸️';
+    var toggleTitle = v.disabled ? 'تفعيل الكرت' : 'تعطيل الكرت';
+
+    return '<tr>' +
+      '<td><input type="checkbox" ' + (isSel ? 'checked' : '') + ' onchange="toggleVoucherRowChk(\'' + safeC + '\',this.checked)" style="width:16px;height:16px"></td>' +
+      '<td><b class="ltr" style="font-family:Consolas,monospace;font-size:14px;color:#fff">' + escHtml(v.code) + '</b>' + pwLine + '</td>' +
+      '<td><span class="pill-off ltr">' + escHtml(v.batch || '-') + '</span><div class="ltr" style="font-size:10px;color:#64748b">' + escHtml(v.created_at_str || '') + '</div></td>' +
+      '<td>' + stBadge + '</td>' +
+      '<td>' + quotaCell + '</td>' +
+      '<td class="ltr" style="font-size:12px">' + escHtml(v.speed_limit_str || 'مفتوحة') + '</td>' +
+      '<td>' + expCell + '</td>' +
+      '<td style="white-space:normal">' + flags.join(' ') + '</td>' +
+      '<td class="row-btns">' +
+        '<button type="button" class="b-gray" title="نسخ الكود" onclick="copyTextRaw(\'' + safeC + '\')">📋</button>' +
+        '<button type="button" class="b-amber" title="' + toggleTitle + '" onclick="voucherSingleAction(\'toggle_selected\',\'' + safeC + '\',' + toggleAct + ')">' + toggleLbl + '</button>' +
+        (v.online > 0 ? '<button type="button" class="b-gray" title="فصل المتصل" onclick="voucherSingleAction(\'kick_selected\',\'' + safeC + '\')">⏏️</button>' : '') +
+        '<button type="button" class="b-red" title="حذف الكرت نهائياً" onclick="voucherSingleAction(\'delete_selected\',\'' + safeC + '\')">🗑️</button>' +
+      '</td></tr>';
+  }).join('');
+
+  if(filtered.length > visible.length){
+    html += '<tr><td colspan="9" style="color:#fbbf24;padding:10px">يتم عرض أول ' + visible.length + ' كرت من إجمالي ' + filtered.length + ' — غيّر «عدد الصفوف بالعرض» لإظهار الكل (زر «تحديد كل المطابق» يحدد الـ ' + filtered.length + ' كرت بالكامل).</td></tr>';
+  }
+  tb.innerHTML = html;
+}
+
+function copyTextRaw(txt){
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(txt).then(function(){ toast('تم النسخ: ' + txt, false); });
+  } else {
+    var ta = document.createElement('textarea');
+    ta.value = txt; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); document.body.removeChild(ta);
+    toast('تم النسخ: ' + txt, false);
+  }
+}
+
+async function generateVouchers(){
+  var cnt = parseInt(document.getElementById('vg_count').value, 10);
+  if(isNaN(cnt) || cnt < 1 || cnt > 1000){
+    toast('عدد الكروت يجب أن يكون بين 1 و 1000 كرت', true);
+    return;
+  }
+  var qUnit = document.getElementById('vg_qunit').value;
+  var qVal = (qUnit === 'unlimited') ? 0 : (parseFloat(document.getElementById('vg_qval').value) || 0);
+  var dDays = parseInt(document.getElementById('vg_days').value, 10) || 0;
+  var dHrs = parseInt(document.getElementById('vg_hrs').value, 10) || 0;
+  var dMins = parseInt(document.getElementById('vg_mins').value, 10) || 0;
+  if(qVal <= 0 && dDays <= 0 && dHrs <= 0 && dMins <= 0){
+    toast('حدد كوتة (ميجا/جيجا) أو مدة زمنية (أيام/ساعات/دقائق) على الأقل', true);
+    return;
+  }
+  var payload = {
+    count: cnt,
+    batch: document.getElementById('vg_batch').value.trim(),
+    prefix: document.getElementById('vg_prefix').value.trim(),
+    code_len: parseInt(document.getElementById('vg_len').value, 10) || 6,
+    charset: document.getElementById('vg_charset').value,
+    pass_mode: document.getElementById('vg_passmode').value,
+    pass_len: parseInt(document.getElementById('vg_passlen').value, 10) || 4,
+    quota_value: qVal,
+    quota_unit: qUnit,
+    duration_days: dDays,
+    duration_hours: dHrs,
+    duration_minutes: dMins,
+    start_on_first_login: document.getElementById('vg_start_first').checked,
+    down_mbps: parseFloat(document.getElementById('vg_dl').value) || 0,
+    up_mbps: parseFloat(document.getElementById('vg_ul').value) || 0,
+    shared_users: parseInt(document.getElementById('vg_shared').value, 10) || 1,
+    vpn_lock: document.getElementById('vg_vpn').checked,
+    auto_delete: document.getElementById('vg_autodel').checked
+  };
+  var ok = await apiPost('/admin/api/vouchers/generate', payload);
+  if(ok){
+    loadVouchers();
+    loadOverview(true);
+  }
+}
+
+async function voucherSingleAction(action, code, disabledVal){
+  if(action === 'delete_selected'){
+    if(!confirm('حذف الكرت ' + code + ' نهائياً وفصل أي جهاز متصل عليه؟')) return;
+  }
+  var ok = await apiPost('/admin/api/vouchers/action', {
+    action: action,
+    codes: [code],
+    disabled: !!disabledVal
+  });
+  if(ok){
+    if(action === 'delete_selected') delete selectedVoucherCodes[code];
+    loadVouchers();
+    loadOverview(true);
+  }
+}
+
+async function voucherBulkAction(action, disabledVal){
+  var codes = getSelectedVoucherList();
+  var batch = document.getElementById('vf_batch') ? document.getElementById('vf_batch').value : 'all';
+
+  if(action === 'delete_selected' || action === 'toggle_selected' || action === 'kick_selected'){
+    if(!codes.length){
+      toast('حدد كرت واحد على الأقل أولاً', true);
+      return;
+    }
+    if(action === 'delete_selected' && !confirm('تأكيد حذف ' + codes.length + ' كرت محدد نهائياً وفصل أي أجهزة متصلة عليها؟')) return;
+  } else if(action === 'delete_batch'){
+    if(!batch || batch === 'all'){
+      toast('اختر المجموعة (Batch) من القائمة أولاً', true);
+      return;
+    }
+    if(!confirm('تأكيد حذف جميع كروت المجموعة "' + batch + '" نهائياً؟')) return;
+  } else if(action === 'delete_unused'){
+    if(!confirm('تأكيد حذف جميع الكروت غير المستخدمة نهائياً؟')) return;
+  } else if(action === 'delete_all'){
+    if(!vouchersListCache.length){
+      toast('لا توجد كروت لحذفها', true);
+      return;
+    }
+    if(!confirm('⚠️ تحذير: سيتم حذف جميع الكروت بالكامل (' + vouchersListCache.length + ' كرت) وفصل الأجهزة المتصلة عليها! متابعة؟')) return;
+    if(!confirm('تأكيد نهائي: حذف كل الكروت من ملف vouchers.json؟')) return;
+  }
+
+  var ok = await apiPost('/admin/api/vouchers/action', {
+    action: action,
+    codes: codes,
+    batch: (batch === 'all' ? '' : batch),
+    disabled: !!disabledVal
+  });
+  if(ok){
+    if(action === 'delete_selected' || action === 'delete_all' || action === 'delete_batch' || action === 'delete_unused'){
+      selectedVoucherCodes = {};
+    }
+    loadVouchers();
+    loadOverview(true);
+  }
+}
+
+function copyVoucherCodes(){
+  var sel = getSelectedVoucherList();
+  var source = sel.length
+    ? vouchersListCache.filter(function(v){ return !!selectedVoucherCodes[v.code]; })
+    : getFilteredVouchers();
+  if(!source.length){
+    toast('لا توجد كروت للنسخ', true);
+    return;
+  }
+  var lines = source.map(function(v){
+    return v.password ? (v.code + ' | Pass: ' + v.password + ' | ' + v.total_exact + ' | ' + v.duration_label) : (v.code + ' | ' + v.total_exact + ' | ' + v.duration_label);
+  });
+  copyTextRaw(lines.join('\n'));
+}
+
+function printVouchers(){
+  var sel = getSelectedVoucherList();
+  var source = sel.length
+    ? vouchersListCache.filter(function(v){ return !!selectedVoucherCodes[v.code]; })
+    : getFilteredVouchers();
+  if(!source.length){
+    toast('لا توجد كروت للطباعة', true);
+    return;
+  }
+  var brand = (document.getElementById('set_brand') && document.getElementById('set_brand').value) ? document.getElementById('set_brand').value : 'DOCARA WI-FI';
+  var win = window.open('', '_blank', 'width=960,height=720');
+  if(!win){
+    toast('المتصفح منع نافذة الطباعة — اسمح بالـ Popups ثم أعد المحاولة', true);
+    return;
+  }
+  var cards = source.map(function(v){
+    var pwHtml = v.password ? ('<div class="v-pw">كلمة المرور: <b>' + escHtml(v.password) + '</b></div>') : '<div class="v-pw">الدخول بالكود فقط</div>';
+    return '<div class="vcard">' +
+      '<div class="vhdr">' + escHtml(brand) + '</div>' +
+      '<div class="vcode">' + escHtml(v.code) + '</div>' +
+      pwHtml +
+      '<div class="vmeta">' +
+        '<span>الباقة: <b>' + escHtml(v.total_exact) + '</b></span>' +
+        '<span>المدة: <b>' + escHtml(v.duration_label) + '</b></span>' +
+        '<span>السرعة: <b>' + escHtml(v.speed_limit_str || 'مفتوحة') + '</b></span>' +
+      '</div>' +
+      (v.batch ? '<div class="vbatch">' + escHtml(v.batch) + '</div>' : '') +
+    '</div>';
+  }).join('');
+  win.document.write('<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><title>طباعة كروت ' + escHtml(brand) + '</title>' +
+    '<style>body{font-family:Segoe UI,Tahoma,sans-serif;margin:14px;color:#0f172a;background:#fff}' +
+    '.bar{display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;padding-bottom:8px;border-bottom:1px solid #cbd5e1}' +
+    '.btn{background:#0284c7;color:#fff;border:0;padding:8px 16px;border-radius:6px;cursor:pointer;font-weight:700}' +
+    '.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}' +
+    '.vcard{border:1.5px dashed #334155;border-radius:8px;padding:10px;text-align:center;page-break-inside:avoid;break-inside:avoid}' +
+    '.vhdr{font-size:12px;font-weight:700;color:#0369a1;margin-bottom:4px}' +
+    '.vcode{font-family:Consolas,monospace;font-size:20px;font-weight:800;letter-spacing:1.5px;direction:ltr;background:#f1f5f9;padding:6px;border-radius:5px;margin:4px 0}' +
+    '.v-pw{font-size:12px;color:#334155;margin-bottom:5px}' +
+    '.vmeta{font-size:11px;color:#475569;display:flex;flex-direction:column;gap:2px}' +
+    '.vbatch{font-size:10px;color:#64748b;margin-top:5px;border-top:1px solid #e2e8f0;padding-top:3px}' +
+    '@media print{.bar{display:none}body{margin:6px}}</style></head><body>' +
+    '<div class="bar"><b>🎟️ طباعة كروت ' + escHtml(brand) + ' (' + source.length + ' كرت)</b><button class="btn" onclick="window.print()">🖨️ طباعة الآن</button></div>' +
+    '<div class="grid">' + cards + '</div></body></html>');
+  win.document.close();
+}
 </script></body></html>`

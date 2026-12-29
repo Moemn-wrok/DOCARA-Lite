@@ -2263,16 +2263,14 @@ func (p *Portal) accountingLoop() {
 					hasRegularExhausted = true
 				}
 			}
-			if hasRegularExhausted {
+			if hasRegularExhausted { // acct-pin
 				p.markMTDirtyLocked(false, false)
+				changed = true
 			}
 			p.markStateDirtyLocked(true)
-			changed = true
 		}
 
-		if p.sweepFinishedVouchersLocked() > 0 {
-			changed = true
-		}
+		p.sweepFinishedVouchersLocked()
 
 		nextInt := 2 * time.Second
 		for _, sess := range p.sessions {

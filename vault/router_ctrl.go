@@ -2402,7 +2402,7 @@ type dbUpdateItem struct {
 
 func isCriticalTable(tbl string) bool {
 	switch strings.ToLower(tbl) {
-	case "portbinding", "gponcfg", "vlan", "ethvlan", "mgtserver", "tr069info", "dhcp4sserver", "bridge":
+	case "portbinding", "gponcfg", "vlan", "vlandef", "ethvlan", "omcicfg", "omcipara", "gemport", "tcont", "mgtserver", "tr069info", "dhcp4sserver", "bridge":
 		return true
 	}
 	return false
@@ -2419,6 +2419,8 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 		PortRow     int            `json:"port_row"`
 		IFName      string         `json:"ifname"`
 		Enable      bool           `json:"enable"`
+		Service     string         `json:"service"`
+		Mode        string         `json:"mode"`
 		Updates     []dbUpdateItem `json:"updates"`
 		Save        *bool          `json:"save"`
 		ForceExpert bool           `json:"force_expert"`
@@ -2662,6 +2664,70 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 			"pending_reboot": pendingReboot,
 			"detail":         detailMsg,
 			"output":         out,
+		})
+
+	case "ppp_reconnect":
+		ifID, ok := validateVaultPPPIfID(req.IFName)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "معرّف واجهة PPP غير صالح"})
+			return
+		}
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if mode == "" {
+			mode = "reconnect"
+		}
+		var cmd string
+		switch mode {
+		case "disconnect":
+			cmd = fmt.Sprintf("sendcmd 1 ppp_mgr event disconnect %s 0", ifID)
+		case "connect":
+			cmd = fmt.Sprintf("sendcmd 1 ppp_mgr event connect %s 0", ifID)
+		case "reconnect":
+			cmd = fmt.Sprintf("sendcmd 1 ppp_mgr event disconnect %s 0; sleep 2; sendcmd 1 ppp_mgr event connect %s 0", ifID, ifID)
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "وضع PPP غير معروف"})
+			return
+		}
+		out, err := rc.execTarget(target, cmd, 15*time.Second)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error(), "output": out})
+			return
+		}
+		log.Printf("Router %s ppp_reconnect (%s, mode=%s) ok", target, ifID, mode)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "if_id": ifID, "mode": mode, "output": out})
+
+	case "service_toggle":
+		tbl, key, val, ok := resolveVaultServiceToggle(req.Service, req.Enable)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "خدمة غير مدعومة"})
+			return
+		}
+		cmd := fmt.Sprintf("sendcmd 1 DB set %s 0 %s %s", tbl, key, val)
+		if doSave {
+			cmd += " && sendcmd 1 DB save"
+		}
+		cmd += fmt.Sprintf(" && sendcmd 1 DB p %s", tbl)
+		out, err := rc.execTarget(target, cmd, 15*time.Second)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error(), "output": out})
+			return
+		}
+		verified := false
+		for _, row := range parseSendcmdXML(out) {
+			if row.No == 0 && row.Fields[key] == val {
+				verified = true
+				break
+			}
+		}
+		log.Printf("Router %s service_toggle %s (%s.%s=%s, save=%v, verified=%v)", target, req.Service, tbl, key, val, doSave, verified)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":       true,
+			"service":  req.Service,
+			"table":    tbl,
+			"key":      key,
+			"val":      val,
+			"verified": verified,
+			"output":   out,
 		})
 
 	default:

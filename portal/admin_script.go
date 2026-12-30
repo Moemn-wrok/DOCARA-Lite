@@ -1431,16 +1431,25 @@ async function loadRouterStatus(target, silent){
       var tempCls = !hw.temp_valid ? 'pill-off' : (hw.temp_c >= 85 ? 'pill-err' : (hw.temp_c >= 70 ? 'pill-warn' : 'pill-on'));
       var tempState = !hw.temp_valid ? 'غير متاح' : (hw.temp_c >= 85 ? 'مرتفعة — راقب التهوية' : (hw.temp_c >= 70 ? 'دافئة' : 'طبيعية وممتازة'));
       var tempLim = (hw.temp_warn_c && hw.temp_crit_c) ? ('حدود الحماية: تحذير ' + hw.temp_warn_c + '°C / حرج ' + hw.temp_crit_c + '°C') : 'حساس حراري داخلي مدمج في الشريحة';
+      var coreHtml = (hw.cpu_per_core && hw.cpu_per_core.length)
+        ? ('<br>توزيع الأنوية: <span class="bidi">' + hw.cpu_per_core.map(function(v, idx){ return 'CPU' + idx + ': ' + v + '%'; }).join(' • ') + '</span>')
+        : '';
+      var wfTempParts = [];
+      if(hw.wifi_temp_2g) wfTempParts.push('2.4G: ' + hw.wifi_temp_2g + '°C');
+      if(hw.wifi_temp_5g) wfTempParts.push('5G: ' + hw.wifi_temp_5g + '°C');
+      var wfTempHtml = wfTempParts.length ? ('<br>شرائح الواي فاي: <span class="bidi">' + wfTempParts.join(' • ') + '</span>') : '';
+      var bootLabel = hw.boot_reason === 'power_down' ? 'انقطاع كهرباء (Power Down)' : (hw.boot_reason === 'reset' ? 'إعادة تشغيل (Reset)' : (hw.boot_reason || 'غير متاح'));
+      var bootPillCls = hw.boot_reason === 'power_down' ? 'pill-warn' : (hw.boot_reason === 'reset' ? 'pill-on' : 'pill-off');
       var pwrNote = target === 'we'
-        ? 'بوردة ZX279128S لا تحتوي على شريحة قياس وات/تيار (PMIC) في النواة — يمكنك متابعة جهد وحرارة وحدة الفايبر من تبويب PON.'
-        : 'بوردة ZX279128S لا تحتوي على شريحة قياس وات/تيار (PMIC) في النواة — يتم عرض القراءات الحقيقية الموثّقة فقط دون تخمين.';
+        ? 'لا يوجد حساس وات (PMIC) على ZX279128S — يمكنك متابعة جهد وحرارة وحدة الفايبر من تبويب PON.'
+        : 'لا يوجد حساس وات (PMIC) على ZX279128S — يتم عرض القراءات الحقيقية الموثّقة فقط.';
       hwEl.style.display = 'grid';
       hwEl.innerHTML =
         '<div class="hw-card">' +
           '<div class="hk">🧠 المعالج والأنوية والتردد (CPU)</div>' +
           '<div class="hv ltr">' + escHtml(hw.soc || 'ZTE SoC') + ' • ' + cpuPct + '%</div>' +
           '<div class="hw-bar"><i class="' + cpuBarCls + '" style="width:' + Math.min(100, Math.max(3, cpuPct)) + '%"></i></div>' +
-          '<div class="hs">المعمارية: <span class="bidi">' + escHtml(hw.cpu_arch || hw.cpu_model || '-') + '</span><br>الأنوية: <b>' + (hw.cpu_cores || 1) + ' نواة</b> • التردد: <span class="bidi">' + escHtml(freqStr) + '</span>' + (hw.cpu_bogomips ? ('<br>قوة الحساب: <span class="bidi">' + hw.cpu_bogomips + ' BogoMIPS</span> لكل نواة') : '') + '</div>' +
+          '<div class="hs">المعمارية: <span class="bidi">' + escHtml(hw.cpu_arch || hw.cpu_model || '-') + '</span><br>الأنوية: <b>' + (hw.cpu_cores || 1) + ' نواة</b> • التردد: <span class="bidi">' + escHtml(freqStr) + '</span>' + coreHtml + (hw.cpu_bogomips ? ('<br>قوة الحساب: <span class="bidi">' + hw.cpu_bogomips + ' BogoMIPS</span> لكل نواة') : '') + '</div>' +
         '</div>' +
         '<div class="hw-card">' +
           '<div class="hk">💾 تفصيل الذاكرة العشوائية (RAM)</div>' +
@@ -1449,13 +1458,13 @@ async function loadRouterStatus(target, silent){
           '<div class="hs">المستخدم فعلياً: <b>' + (hw.ram_used_mb || 0) + ' MB (' + ramPct + '%)</b><br>المتاح الحر (<span class="bidi">MemAvailable</span>): <b style="color:#4ade80">' + (hw.ram_avail_mb || d.free_ram_mb || 0) + ' MB</b> من إجمالي <b>' + (hw.ram_total_mb || 0) + ' MB</b>.</div>' +
         '</div>' +
         '<div class="hw-card">' +
-          '<div class="hk">🌡️ درجة حرارة الشريحة الحية (SoC Temp)</div>' +
+          '<div class="hk">🌡️ درجة حرارة الشريحة والواي فاي</div>' +
           '<div class="hv ltr">' + (hw.temp_valid ? (hw.temp_c + '°C ') : '- ') + '<span class="' + tempCls + '">' + tempState + '</span></div>' +
-          '<div class="hs">المصدر: <span class="bidi">' + escHtml(hw.temp_source || '/proc/tempsensor') + '</span><br>' + escHtml(tempLim) + '</div>' +
+          '<div class="hs">المصدر: <span class="bidi">' + escHtml(hw.temp_source || '/proc/tempsensor') + '</span>' + wfTempHtml + '<br>' + escHtml(tempLim) + '</div>' +
         '</div>' +
         '<div class="hw-card">' +
-          '<div class="hk">⚡ مستشعر الطاقة (Wattage)</div>' +
-          '<div class="hv"><span class="pill-off">غير مدعوم هاردويرياً</span></div>' +
+          '<div class="hk">🔌 سبب آخر إقلاع (BootRecord)</div>' +
+          '<div class="hv"><span class="' + bootPillCls + '">' + escHtml(bootLabel) + '</span></div>' +
           '<div class="hs">' + escHtml(pwrNote) + '</div>' +
         '</div>';
     } else if(hwEl) {

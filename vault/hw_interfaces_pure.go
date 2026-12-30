@@ -563,3 +563,55 @@ func parseVaultCPUFreqMHz(raw string) int {
 	}
 	return 0
 }
+
+// validateVaultPPPIfID validates a ZTE PPP interface ID (e.g. "DEV.PPP.IF1").
+func validateVaultPPPIfID(ifID string) (string, bool) {
+	s := strings.TrimSpace(ifID)
+	if s == "" {
+		return "DEV.PPP.IF1", true
+	}
+	if !strings.HasPrefix(s, "DEV.PPP.IF") {
+		return "", false
+	}
+	num := strings.TrimPrefix(s, "DEV.PPP.IF")
+	if num == "" || len(num) > 2 {
+		return "", false
+	}
+	for _, r := range num {
+		if r < '0' || r > '9' {
+			return "", false
+		}
+	}
+	return s, true
+}
+
+// resolveVaultServiceToggle maps a whitelisted service name to its exact ZTE cspd DB table, key & value.
+func resolveVaultServiceToggle(service string, enable bool) (table, key, val string, ok bool) {
+	v := "0"
+	if enable {
+		v = "1"
+	}
+	switch strings.ToLower(strings.TrimSpace(service)) {
+	case "ftp":
+		return "FTPServerCfg", "FtpEnable", v, true
+	case "ftp_anon":
+		return "FTPServerCfg", "FtpAnon", v, true
+	case "upnp":
+		return "UPnPCfg", "EnableUPnPIGD", v, true
+	case "dms":
+		return "DMSCfg", "Enable", v, true
+	case "samba":
+		return "SambaCfg", "EnableSmb", v, true
+	case "nat_fullcone":
+		if enable {
+			return "NatMode", "Mode", "2", true
+		}
+		return "NatMode", "Mode", "0", true
+	case "anti_arp_mitm":
+		return "AntiArpMitm", "Enable", v, true
+	case "anti_dos":
+		return "FWLevel", "AntiDoSEnable", v, true
+	default:
+		return "", "", "", false
+	}
+}

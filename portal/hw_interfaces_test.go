@@ -124,3 +124,23 @@ func TestHW_NormalizeKickMAC(t *testing.T) {
 		t.Fatalf("expected empty MAC to be rejected")
 	}
 }
+
+func TestHW_PPPOEAndServiceToggle(t *testing.T) {
+	if id, ok := validatePPPIfID(""); !ok || id != "DEV.PPP.IF1" {
+		t.Fatalf("expected default DEV.PPP.IF1, got %q/%v", id, ok)
+	}
+	if _, ok := validatePPPIfID("DEV.PPP.IF1;reboot"); ok {
+		t.Fatalf("expected injection PPP IF_ID to be rejected")
+	}
+	tbl, key, val, ok := resolveServiceToggle("nat_fullcone", true)
+	if !ok || tbl != "NatMode" || key != "Mode" || val != "2" {
+		t.Fatalf("unexpected nat_fullcone true: %s.%s=%s ok=%v", tbl, key, val, ok)
+	}
+	tbl, key, val, ok = resolveServiceToggle("ftp_anon", false)
+	if !ok || tbl != "FTPServerCfg" || key != "FtpAnon" || val != "0" {
+		t.Fatalf("unexpected ftp_anon false: %s.%s=%s ok=%v", tbl, key, val, ok)
+	}
+	if _, _, _, ok := resolveServiceToggle("gponcfg", false); ok {
+		t.Fatalf("expected non-whitelisted service to be rejected")
+	}
+}

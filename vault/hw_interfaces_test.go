@@ -70,3 +70,19 @@ func TestVaultHW_DeepTelemetryParsers(t *testing.T) {
 		t.Fatalf("expected 1000 MHz, got %d", mhz)
 	}
 }
+
+func TestVaultHW_PPPOEAndServiceToggle(t *testing.T) {
+	if id, ok := validateVaultPPPIfID("DEV.PPP.IF2"); !ok || id != "DEV.PPP.IF2" {
+		t.Fatalf("expected DEV.PPP.IF2, got %q/%v", id, ok)
+	}
+	if _, ok := validateVaultPPPIfID("DEV.PPP.IF1 && id"); ok {
+		t.Fatalf("expected injection PPP IF_ID to be rejected")
+	}
+	tbl, key, val, ok := resolveVaultServiceToggle("ftp", false)
+	if !ok || tbl != "FTPServerCfg" || key != "FtpEnable" || val != "0" {
+		t.Fatalf("unexpected ftp false: %s.%s=%s ok=%v", tbl, key, val, ok)
+	}
+	if _, _, _, ok := resolveVaultServiceToggle("omcicfg", false); ok {
+		t.Fatalf("expected non-whitelisted service to be rejected")
+	}
+}

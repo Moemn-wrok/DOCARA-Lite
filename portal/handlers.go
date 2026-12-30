@@ -2939,6 +2939,8 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 		PortRow     int    `json:"port_row"`
 		IFName      string `json:"ifname"`
 		Enable      bool   `json:"enable"`
+		Service     string `json:"service"`
+		Mode        string `json:"mode"`
 		Save        *bool  `json:"save"`
 		ForceExpert bool   `json:"force_expert"`
 		Updates     []struct {
@@ -2960,6 +2962,70 @@ func (p *Portal) handleAdminRouterApply(w http.ResponseWriter, r *http.Request) 
 
 	if target == "vf" && !p.dryRun {
 		switch meta.Action {
+		case "ppp_reconnect":
+			ifID, ok := validatePPPIfID(meta.IFName)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "معرّف واجهة PPP غير صالح"})
+				return
+			}
+			mode := strings.ToLower(strings.TrimSpace(meta.Mode))
+			if mode == "" {
+				mode = "reconnect"
+			}
+			var cmd string
+			switch mode {
+			case "disconnect":
+				cmd = fmt.Sprintf("sendcmd 1 ppp_mgr event disconnect %s 0", ifID)
+			case "connect":
+				cmd = fmt.Sprintf("sendcmd 1 ppp_mgr event connect %s 0", ifID)
+			case "reconnect":
+				cmd = fmt.Sprintf("sendcmd 1 ppp_mgr event disconnect %s 0; sleep 2; sendcmd 1 ppp_mgr event connect %s 0", ifID, ifID)
+			default:
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "وضع PPP غير معروف"})
+				return
+			}
+			out, err := runCmdTimeout(15*time.Second, "/bin/sh", "-c", cmd)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error(), "output": out})
+				return
+			}
+			p.mu.Lock()
+			p.logEventLocked("vf", "wan", "ok", fmt.Sprintf("إعادة ربط PPPoE (%s: %s)", ifID, mode), "")
+			p.mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "if_id": ifID, "mode": mode, "output": out})
+			return
+
+		case "service_toggle":
+			tbl, key, val, ok := resolveServiceToggle(meta.Service, meta.Enable)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "خدمة غير مدعومة"})
+				return
+			}
+			cmd := fmt.Sprintf("sendcmd 1 DB set %s 0 %s %s", tbl, key, val)
+			if doSave {
+				cmd += " && sendcmd 1 DB save"
+			}
+			cmd += fmt.Sprintf(" && sendcmd 1 DB p %s", tbl)
+			out, err := runCmdTimeout(15*time.Second, "/bin/sh", "-c", cmd)
+			if err != nil {
+				writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error(), "output": out})
+				return
+			}
+			verified := strings.Contains(out, fmt.Sprintf(`name="%s" val="%s"`, key, val))
+			p.mu.Lock()
+			p.logEventLocked("vf", "system", "ok", fmt.Sprintf("تحديث خدمة %s (%s.%s=%s)", meta.Service, tbl, key, val), fmt.Sprintf("verified=%v", verified))
+			p.mu.Unlock()
+			writeJSON(w, http.StatusOK, map[string]interface{}{
+				"ok":       true,
+				"service":  meta.Service,
+				"table":    tbl,
+				"key":      key,
+				"val":      val,
+				"verified": verified,
+				"output":   out,
+			})
+			return
+
 		case "port_toggle":
 			if meta.PortRow < 0 || meta.PortRow > 7 || !reSafeID.MatchString(meta.IFName) {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "بيانات البورت غير صالحة"})

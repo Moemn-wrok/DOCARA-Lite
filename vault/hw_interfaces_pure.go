@@ -27,6 +27,10 @@ type HardwareMetrics struct {
 	TempCritC            int     `json:"temp_crit_c,omitempty"`
 	TempSource           string  `json:"temp_source,omitempty"`
 	PowerSensorSupported bool    `json:"power_sensor_supported"`
+	CPUPerCore           []int   `json:"cpu_per_core,omitempty"`
+	BootReason           string  `json:"boot_reason,omitempty"`
+	WiFiTemp2G           int     `json:"wifi_temp_2g,omitempty"`
+	WiFiTemp5G           int     `json:"wifi_temp_5g,omitempty"`
 }
 
 type SwitchPortStatus struct {
@@ -475,4 +479,87 @@ func computeVaultSequentialPortMACs(baseMAC string, ethIfaces []string, reserved
 		}
 	}
 	return out
+}
+
+// parseVaultCPUUsage parses ZTE /proc/cpuusage lines such as "[0]Usage: 3.52%".
+func parseVaultCPUUsage(raw string) []int {
+	var out []int
+	for _, line := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(line)
+		if !strings.HasPrefix(s, "[") {
+			continue
+		}
+		idx := strings.Index(s, "Usage:")
+		if idx < 0 {
+			continue
+		}
+		valStr := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(s[idx+len("Usage:"):]), "%"))
+		f, err := strconv.ParseFloat(valStr, 64)
+		if err != nil || f < 0 {
+			continue
+		}
+		pct := int(f + 0.5)
+		if pct > 100 {
+			pct = 100
+		}
+		out = append(out, pct)
+	}
+	return out
+}
+
+// parseVaultBootRecord parses ZTE /proc/zte/bbx/BootRecord ("Mode:2(1:power down 2:reset)").
+func parseVaultBootRecord(raw string) string {
+	for _, line := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(line)
+		if !strings.HasPrefix(s, "Mode:") {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimPrefix(s, "Mode:"))
+		if strings.HasPrefix(rest, "1") {
+			return "power_down"
+		}
+		if strings.HasPrefix(rest, "2") {
+			return "reset"
+		}
+		if rest != "" {
+			return rest
+		}
+	}
+	return ""
+}
+
+// parseVaultIwprivStatTemp extracts "CurrentTemperature = 48" from iwpriv <if> stat output.
+func parseVaultIwprivStatTemp(raw string) (int, bool) {
+	for _, line := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(line)
+		if !strings.HasPrefix(s, "CurrentTemperature") {
+			continue
+		}
+		eq := strings.Index(s, "=")
+		if eq < 0 {
+			continue
+		}
+		v, err := strconv.Atoi(strings.TrimSpace(s[eq+1:]))
+		if err == nil && v >= -20 && v <= 150 {
+			return v, true
+		}
+	}
+	return 0, false
+}
+
+// parseVaultCPUFreqMHz parses ZTE /proc/cpufreq ("cpu_freq    :    1000").
+func parseVaultCPUFreqMHz(raw string) int {
+	for _, line := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(line)
+		if s == "" {
+			continue
+		}
+		if idx := strings.Index(s, ":"); idx >= 0 {
+			v, err := strconv.Atoi(strings.TrimSpace(s[idx+1:]))
+			if err == nil && v > 0 && v < 10000 {
+				return v
+			}
+		}
+	}
+	return 0
 }

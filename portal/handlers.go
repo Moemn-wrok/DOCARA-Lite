@@ -1499,10 +1499,14 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 
 	count := 0
 	regAffected := false // adminkick-pin
+	var kickedMACs []string
 	upMap, dnMap := p.readAcctCounters()
 	p.mu.Lock()
 	if req.IP != "" {
 		if sess, ok := p.sessions[req.IP]; ok {
+			if sess.MAC != "" {
+				kickedMACs = append(kickedMACs, sess.MAC)
+			}
 			if _, isReg := p.usersCfg[sess.Username]; isReg {
 				regAffected = true
 			} else {
@@ -1522,6 +1526,9 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 		for ip, s := range p.sessions {
 			if s.Username == req.Username {
 				ips = append(ips, ip)
+				if s.MAC != "" {
+					kickedMACs = append(kickedMACs, s.MAC)
+				}
 			}
 		}
 		for _, ip := range ips {
@@ -1539,6 +1546,9 @@ func (p *Portal) handleAdminKick(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 
 	p.drainFW()
+	if !p.dryRun && len(kickedMACs) > 0 {
+		go p.deauthWiFiClients(kickedMACs)
+	}
 	if count > 0 && regAffected {
 		p.triggerPinUpdate()
 	}
@@ -1678,6 +1688,9 @@ func (p *Portal) handleAdminBlock(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 
 	p.drainFW()
+	if !p.dryRun && req.Action == "add" {
+		go p.deauthWiFiClients([]string{mac})
+	}
 	if regKicked {
 		p.triggerPinUpdate()
 	}

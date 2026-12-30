@@ -49,8 +49,11 @@ func TestAdaptive_VendorAndOffloadPlans(t *testing.T) {
 		t.Fatalf("expected ZXIC, got %s", v)
 	}
 	zSteps, zHandlers := buildOffloadPlan(zxicPaths, zxicBins)
-	if len(zHandlers) != 1 || zHandlers[0] != "zte_ffe" || len(zSteps) != 9 {
+	if len(zHandlers) != 1 || zHandlers[0] != "zte_ffe" || len(zSteps) != 13 {
 		t.Fatalf("unexpected ZXIC offload plan: handlers=%v steps=%d", zHandlers, len(zSteps))
+	}
+	if zSteps[1].Content != "ffe 0\n" || zSteps[12].Content != "del all\n" || !zSteps[12].BootOnly {
+		t.Fatalf("unexpected ZXIC FFE steps: [1]=%+v [12]=%+v", zSteps[1], zSteps[12])
 	}
 
 	// 2. ZTE H188A (Broadcom BCM63138) -> fcctl disable + boot-only flush

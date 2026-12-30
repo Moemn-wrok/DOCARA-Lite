@@ -64,6 +64,38 @@ func collectLocalHardwareMetrics(cpuPct int) HardwareMetrics {
 	if b, err := os.ReadFile("/proc/power_ctl/paramset"); err == nil {
 		hw.TempWarnC, hw.TempCritC = parsePowerCtlLimits(string(b))
 	}
+	if hw.CPUFreqMHz == 0 {
+		if b, err := os.ReadFile("/proc/cpufreq"); err == nil {
+			hw.CPUFreqMHz = parseProcCPUFreqMHz(string(b))
+		}
+	}
+	if b, err := os.ReadFile("/proc/cpuusage"); err == nil {
+		if cores := parseProcCPUUsage(string(b)); len(cores) > 0 {
+			hw.CPUPerCore = cores
+		}
+	}
+	if b, err := os.ReadFile("/proc/zte/bbx/BootRecord"); err == nil {
+		hw.BootReason = parseBootRecord(string(b))
+	}
+	if binExists("iwpriv") {
+		if _, err := os.Stat("/sys/class/net/wlan0"); err == nil {
+			if out, err := runCmdTimeout(2*time.Second, "iwpriv", "wlan0", "stat"); err == nil {
+				if t, ok := parseIwprivStatTemp(out); ok {
+					hw.WiFiTemp2G = t
+				}
+			}
+		}
+		for _, if5 := range []string{"wlan5g0", "wlan5"} {
+			if _, err := os.Stat("/sys/class/net/" + if5); err == nil {
+				if out, err := runCmdTimeout(2*time.Second, "iwpriv", if5, "stat"); err == nil {
+					if t, ok := parseIwprivStatTemp(out); ok {
+						hw.WiFiTemp5G = t
+					}
+				}
+				break
+			}
+		}
+	}
 	return hw
 }
 
@@ -945,5 +977,33 @@ func (p *Portal) applySavedVFProfilesOnBoot() {
 	if applied > 0 {
 		log.Printf("Boot Auto-Apply (VF): applied %d saved port/MAC overrides", applied)
 		p.logEvent("vf", "router", "ok", "تطبيق تلقائي لإعدادات البورتات والماكات عند التشغيل (فودافون)", fmt.Sprintf("تم تطبيق %d إعداد محفوظ بنجاح", applied))
+	}
+}
+
+// deauthWiFiClients sends best-effort Layer-2 Wi-Fi deauth via ZTE cspd wlan_mgr kickoutsta
+// on active local Wi-Fi interfaces (e.g. wlan0, wlan5g0 on H1601P V9). Safe no-op elsewhere.
+func (p *Portal) deauthWiFiClients(macs []string) {
+	if p.dryRun || len(macs) == 0 || !binExists("sendcmd") {
+		return
+	}
+	var ifaces []string
+	for _, ifn := range []string{"wlan0", "wlan5g0"} {
+		if _, err := os.Stat("/sys/class/net/" + ifn); err == nil {
+			ifaces = append(ifaces, ifn)
+		}
+	}
+	if len(ifaces) == 0 {
+		return
+	}
+	seen := make(map[string]bool, len(macs))
+	for _, raw := range macs {
+		m, ok := normalizeKickMAC(raw)
+		if !ok || seen[m] {
+			continue
+		}
+		seen[m] = true
+		for _, ifn := range ifaces {
+			_, _ = runCmdTimeout(2*time.Second, "sendcmd", "1", "wlan_mgr", "kickoutsta", ifn, m)
+		}
 	}
 }

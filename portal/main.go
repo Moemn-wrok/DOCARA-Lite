@@ -686,6 +686,9 @@ func main() {
 	}
 
 	softFD := raiseNofileLimit(4096)
+	if beforeCPU, afterCPU, unlocked := unlockCPUAffinity(); unlocked {
+		log.Printf("CPU affinity unlocked: %s -> %s (PID %d)", beforeCPU, afterCPU, os.Getpid())
+	}
 	effectiveMaxTotalTunnels = computeEffectiveMaxTunnels(softFD)
 	log.Printf("FD limit guard: RLIMIT_NOFILE soft=%d -> effectiveMaxTotalTunnels=%d (cap=%d)",
 		softFD, effectiveMaxTotalTunnels, maxTotalTunnels)

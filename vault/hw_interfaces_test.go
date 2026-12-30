@@ -54,3 +54,19 @@ func TestVaultHW_GenericThermalFallbacks(t *testing.T) {
 		}
 	}
 }
+
+func TestVaultHW_DeepTelemetryParsers(t *testing.T) {
+	cores := parseVaultCPUUsage("[0]Usage: 3.52%\n[1]Usage: 2.19%\n")
+	if len(cores) != 2 || cores[0] != 4 || cores[1] != 2 {
+		t.Fatalf("unexpected vault cpuusage: %v", cores)
+	}
+	if r := parseVaultBootRecord("Mode:2(1:power down 2:reset)\n"); r != "reset" {
+		t.Fatalf("expected reset, got %q", r)
+	}
+	if tc, ok := parseVaultIwprivStatTemp("wlan5 stat:\nCurrentTemperature              = 56\n"); !ok || tc != 56 {
+		t.Fatalf("expected 56/true, got %d/%v", tc, ok)
+	}
+	if mhz := parseVaultCPUFreqMHz("cpu_freq    :    1000\n\n"); mhz != 1000 {
+		t.Fatalf("expected 1000 MHz, got %d", mhz)
+	}
+}

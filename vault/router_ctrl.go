@@ -1257,6 +1257,11 @@ echo "@@SEC:DSL@@"; sendcmd 1 DB p DSLLine
 echo "@@SEC:CPUINFO@@"; cat /proc/cpuinfo
 echo "@@SEC:CPUSTAT@@"; awk 'NR==1' /proc/stat
 echo "@@SEC:TEMP@@"; if [ -r /proc/tempsensor ]; then echo "SRC=/proc/tempsensor"; cat /proc/tempsensor; elif [ -r /sys/class/thermal/thermal_zone0/temp ]; then echo "SRC=/sys/class/thermal/thermal_zone0/temp"; cat /sys/class/thermal/thermal_zone0/temp; elif [ -r /proc/dmu/temperature ]; then echo "SRC=/proc/dmu/temperature"; cat /proc/dmu/temperature; fi
+echo "@@SEC:CPUFREQ@@"; [ -r /proc/cpufreq ] && cat /proc/cpufreq
+echo "@@SEC:CPUUSAGE@@"; [ -r /proc/cpuusage ] && cat /proc/cpuusage
+echo "@@SEC:BOOTREC@@"; [ -r /proc/zte/bbx/BootRecord ] && cat /proc/zte/bbx/BootRecord
+echo "@@SEC:WFTEMP2G@@"; [ -d /sys/class/net/wlan0 ] && [ -x /sbin/iwpriv ] && /sbin/iwpriv wlan0 stat
+echo "@@SEC:WFTEMP5G@@"; if [ -d /sys/class/net/wlan5g0 ] && [ -x /sbin/iwpriv ]; then /sbin/iwpriv wlan5g0 stat; elif [ -d /sys/class/net/wlan5 ] && [ -x /sbin/iwpriv ]; then /sbin/iwpriv wlan5 stat; fi
 echo "@@SEC:SWST@@"; for i in 0 1 2 3; do echo "PORT=$i"; sendcmd 1 switch_mgr getPortStatus $i; done
 echo "@@SEC:NETDEV@@"; cat /proc/net/dev
 echo "@@SEC:IFMETA@@"; E=/tmp/doc_if.err; [ -w /dev/null ] && E=/dev/null; for d in /sys/class/net/*; do n=${d##*/}; echo "$n|$(cat $d/address 2>$E)|$(cat $d/mtu 2>$E)|$(cat $d/flags 2>$E)|$(cat $d/operstate 2>$E)|$(cat $d/carrier 2>$E)"; done; [ "$E" != "/dev/null" ] && rm -f "$E"
@@ -1329,6 +1334,21 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 			}
 		}
 		hw.TempSource = tempSrc
+	}
+	if mhz := parseVaultCPUFreqMHz(sec["CPUFREQ"]); mhz > 0 {
+		hw.CPUFreqMHz = mhz
+	}
+	if cores := parseVaultCPUUsage(sec["CPUUSAGE"]); len(cores) > 0 {
+		hw.CPUPerCore = cores
+	}
+	if br := parseVaultBootRecord(sec["BOOTREC"]); br != "" {
+		hw.BootReason = br
+	}
+	if t, ok := parseVaultIwprivStatTemp(sec["WFTEMP2G"]); ok {
+		hw.WiFiTemp2G = t
+	}
+	if t, ok := parseVaultIwprivStatTemp(sec["WFTEMP5G"]); ok {
+		hw.WiFiTemp5G = t
 	}
 	res.HW = hw
 	swMap := parseVaultSwitchBlock(sec["SWST"])

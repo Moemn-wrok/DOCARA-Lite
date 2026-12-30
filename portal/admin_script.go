@@ -408,6 +408,7 @@ async function loadOverview(force){
     qosEl.textContent = d.qos_engine || '-';
     if(d.hw_caps){
       renderAdaptiveCaps(d.hw_caps);
+    renderPersistence(d.persistence);
       qosEl.title = (d.hw_caps.vendor || 'Linux') + ' (' + (d.hw_caps.arch || '-') + ') | LAN=' + (d.hw_caps.lan_iface || '-') + ' | WAN=' + (d.hw_caps.wan_iface || '-');
     }
     document.getElementById('pin_id').textContent = d.pin_msg_id || 0;
@@ -963,6 +964,125 @@ function renderAdaptiveCaps(c){ // adaptive-ui
       warnBox.textContent = '';
     }
   }
+}
+var lastPersistData = null;
+var persistBusy = false;
+function renderPersistence(ps){ // persist-ui
+  if(!ps) return;
+  var elTier = document.getElementById('ps_tier');
+  if(!elTier) return;
+  lastPersistData = ps;
+  elTier.textContent = ps.tier_label || ('Tier ' + (ps.tier || 4) + ' (' + (ps.mode || '-') + ')');
+  var elState = document.getElementById('ps_state');
+  if(elState){
+    if(ps.installed){
+      var lbl = ps.managed_by_vault ? 'مفعّل عبر Vault ✓' : (ps.managed_by_docara ? 'مفعّل (DOCARA) ✓' : 'مفعّل (Hook) ✓');
+      elState.innerHTML = '<span class="pill-on">' + escHtml(lbl) + '</span>';
+    } else if(ps.can_auto_install){
+      elState.innerHTML = '<span class="pill-warn">جاهز للتثبيت التلقائي</span>';
+    } else if(ps.requires_rootfs_optin){
+      elState.innerHTML = '<span class="pill-warn">متاح بموافقة rootfs</span>';
+    } else {
+      elState.innerHTML = '<span class="pill-off">غير مفعّل (رام مؤقتة)</span>';
+    }
+  }
+  var elEnv = document.getElementById('ps_env');
+  if(elEnv){
+    var fsStr = ps.root_fs ? (ps.root_fs + (ps.root_ro ? ' ro' : ' rw')) : '-';
+    var freeStr = (ps.root_free_kb !== undefined) ? (ps.root_free_kb + ' KB') : '-';
+    elEnv.textContent = 'uid=' + (ps.euid !== undefined ? ps.euid : '-') + ' | /=' + fsStr + ' | free=' + freeStr;
+  }
+  var elTarget = document.getElementById('ps_target');
+  if(elTarget){
+    var tgt = ps.target_path || ps.launcher_path || (ps.managed_by_vault ? 'Vault Watchdog' : 'Volatile RAM');
+    if(ps.target_path && ps.launcher_path && ps.target_path !== ps.launcher_path){
+      tgt = ps.target_path + ' -> ' + ps.launcher_path;
+    }
+    elTarget.textContent = tgt;
+  }
+  var elSum = document.getElementById('ps_summary');
+  if(elSum){ elSum.textContent = ps.summary || '-'; }
+  var wBox = document.getElementById('ps_warnings');
+  if(wBox){
+    if(ps.warnings && ps.warnings.length){
+      wBox.style.display = '';
+      wBox.innerHTML = '⚠️ <b>ملاحظات الأمان:</b> ' + ps.warnings.map(escHtml).join(' • ');
+    } else {
+      wBox.style.display = 'none';
+      wBox.textContent = '';
+    }
+  }
+  var optWrap = document.getElementById('ps_rootfs_optin_wrap');
+  if(optWrap){ optWrap.style.display = ps.requires_rootfs_optin ? '' : 'none'; }
+  var btnInst = document.getElementById('btn_ps_install');
+  if(btnInst){
+    var allowTier3 = !!ps.requires_rootfs_optin && (ps.root_free_kb >= 512);
+    var showInst = !ps.installed && (!!ps.can_auto_install || allowTier3);
+    btnInst.style.display = showInst ? '' : 'none';
+  }
+  var btnUn = document.getElementById('btn_ps_uninstall');
+  if(btnUn){ btnUn.style.display = (ps.installed && ps.managed_by_docara) ? '' : 'none'; }
+  var awBox = document.getElementById('ps_autowake_box');
+  var awDesc = document.getElementById('ps_autowake_desc');
+  if(awBox && awDesc){
+    if(ps.autowake_recommended || ps.tier === 4){
+      awBox.style.display = '';
+      awDesc.textContent = ps.managed_by_vault
+        ? 'الوضع المزدوج (Vault) يعيد تشغيل البورتال تلقائياً بعد أي ريستارت ✓ — ويمكنك أيضاً تنزيل سكربت Auto-Wake كوسيلة إيقاظ احتياطية (بدون كلمات سر نصية):'
+        : 'هذا الراوتر يعمل في الرام المؤقتة (Tier 4). حمّل سكربت المُوقِظ التلقائي (Auto-Wake) على جهاز ويندوز أو لينكس/Termux لإعادة التشغيل فور أي ريستارت (يُشفّر بيانات الدخول عبر DPAPI/chmod 600):';
+    } else {
+      awBox.style.display = 'none';
+    }
+  }
+}
+async function refreshPersistStatus(){
+  if(persistBusy) return;
+  persistBusy = true;
+  try{
+    var r = await fetch('/admin/api/persist/status', {cache:'no-store'});
+    if(r.status === 401){ window.location.href='/admin/login'; return; }
+    var d = await r.json();
+    if(d && d.ok && d.persistence){
+      renderPersistence(d.persistence);
+      toast('تم تحديث حالة الاستمرارية ✓', false);
+    } else {
+      toast((d && d.error) || 'تعذّر فحص الاستمرارية', true);
+    }
+  }catch(e){ toast('فشل الاتصال بالراوتر', true); }
+  finally{ persistBusy = false; }
+}
+async function installPersistence(){
+  if(persistBusy) return;
+  var ps = lastPersistData || {};
+  var allowRootfs = false;
+  if(ps.requires_rootfs_optin){
+    var chk = document.getElementById('ps_allow_rootfs');
+    allowRootfs = !!(chk && chk.checked);
+    if(!allowRootfs){ toast('يجب تفعيل خانة الموافقة الصريحة على تعديل rootfs أولاً.', true); return; }
+  }
+  var msg = 'تأكيد تثبيت التشغيل التلقائي بعد الريستارت؟\nالوضع: ' + (ps.mode || '-') + '\nالهدف: ' + (ps.target_path || '-');
+  if(!confirm(msg)) return;
+  persistBusy = true;
+  try{
+    var d = await apiPost('/admin/api/persist/install', {allow_rootfs: allowRootfs});
+    if(d && d.persistence) renderPersistence(d.persistence);
+  } finally { persistBusy = false; }
+}
+async function uninstallPersistence(){
+  if(persistBusy) return;
+  var ps = lastPersistData || {};
+  var allowRootfs = false;
+  if(ps.requires_rootfs_optin){
+    var chk = document.getElementById('ps_allow_rootfs');
+    allowRootfs = !!(chk && chk.checked);
+    if(!allowRootfs){ toast('يجب تفعيل خانة الموافقة الصريحة على تعديل rootfs لإزالة خطاف /etc/init.d/rcS.', true); return; }
+  }
+  if(!confirm('تأكيد إزالة تثبيت الاستمرارية المُدار بواسطة DOCARA-Lite من ' + (ps.target_path || '-') + '؟')) return;
+  persistBusy = true;
+  try{
+    var d = await apiPost('/admin/api/persist/uninstall', {allow_rootfs: allowRootfs});
+    if(d && d.persistence) renderPersistence(d.persistence);
+  } finally { persistBusy = false; }
 }
 async function saveDHCPConfig(){
   var dnsList = document.getElementById('dhcp_dns').value.split(',').map(function(x){ return x.trim(); }).filter(Boolean);

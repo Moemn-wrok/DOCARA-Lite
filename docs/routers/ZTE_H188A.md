@@ -2,7 +2,7 @@
 
 > **حالة الدعم:** 🧠 **مدعوم بالكامل عبر محرك التكيّف التلقائي (`Adaptive Engine`) في `v7.6.0-public`**.  
 > **الإصدارات المنتشرة من `H188A` في مصر:**  
-> * **نسخة Broadcom (`BCM63138` / `BCM63178`):** معمارية `ARMv7l` (ملف التشغيل: **`docara_portal_armv5`** أو `_armv7`).  
+> * **نسخة Broadcom (`BCM63138` / `BCM63178`):** معمارية `ARMv7l` (ملف التشغيل الأضمن: **`docara_portal_armv5`** — لا تستخدم `_armv7` إلا إذا أكد `docara_probe.sh` وجود `VFPv3`).  
 > * **نسخة EcoNet / MediaTek:** قد تكون `ARM` أو `MIPS/MIPSLE` — **شغّل `docara_probe.sh` أولاً** ليحدد لك الملف الدقيق بنسبة 100%.
 
 ---

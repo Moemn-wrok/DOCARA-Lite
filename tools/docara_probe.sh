@@ -58,8 +58,13 @@ case "$ARCH" in
     BIN_REC="docara_portal_armv5 / docara_vault_armv5"
     ;;
   armv7*)
-    GO_HINT="GOOS=linux GOARCH=arm GOARM=5 CGO_ENABLED=0 (compatible with all ARMv7)"
-    BIN_REC="docara_portal_armv5 / docara_vault_armv5 (or _armv7)"
+    if [ -r /proc/cpuinfo ] && grep -qi 'vfpv3' /proc/cpuinfo 2>"$NULL"; then
+      GO_HINT="GOOS=linux GOARCH=arm GOARM=5 CGO_ENABLED=0 (or GOARM=7 - VFPv3 FPU detected)"
+      BIN_REC="docara_portal_armv5 / docara_vault_armv5 (or _armv7)"
+    else
+      GO_HINT="GOOS=linux GOARCH=arm GOARM=5 CGO_ENABLED=0 (MUST use GOARM=5: no VFPv3 FPU)"
+      BIN_REC="docara_portal_armv5 / docara_vault_armv5 ONLY (do NOT use _armv7: no VFPv3 FPU)"
+    fi
     ;;
   aarch64|arm64)
     GO_HINT="GOOS=linux GOARCH=arm64 CGO_ENABLED=0"

@@ -1108,6 +1108,39 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
     <div id="cap_warnings" class="hint" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:#78350f33;border:1px solid #f59e0b55;color:#fde68a"></div>
   </div>
 
+  <div class="sec-box" id="persist_card">
+    <h3 style="margin:0 0 6px;color:#34d399">🔒 الاستمرارية التلقائية بعد الريستارت (Adaptive Persistence Engine)</h3>
+    <div class="hint" style="margin-bottom:8px">
+      يفحص المحرك صلاحيات الراوتر ونظام الملفات (للقراءة فقط) ليختار آمن طريقة للتشغيل التلقائي بعد انقطاع الكهرباء بدون أي مخاطرة بالسوفتوير.
+    </div>
+    <div class="form-grid" style="margin-bottom:8px">
+      <div class="stat" style="margin:0"><div class="k">المستوى والوضع (Tier)</div><div class="v" id="ps_tier" style="font-size:13px">-</div></div>
+      <div class="stat" style="margin:0"><div class="k">حالة التشغيل التلقائي</div><div class="v" id="ps_state" style="font-size:13px">-</div></div>
+      <div class="stat" style="margin:0"><div class="k">بيئة النظام / الفلاش</div><div class="v ltr" id="ps_env" style="font-size:13px">-</div></div>
+      <div class="stat" style="margin:0"><div class="k">الهدف / ملف الإقلاع</div><div class="v ltr" id="ps_target" style="font-size:13px">-</div></div>
+    </div>
+    <div id="ps_summary" class="hint" style="margin-top:4px;padding:8px 10px;border-radius:8px;background:#0f172a;border:1px solid #334155;color:#e2e8f0">جاري فحص بيئة الإقلاع...</div>
+    <div id="ps_warnings" class="hint" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:#78350f33;border:1px solid #f59e0b55;color:#fde68a"></div>
+    <div id="ps_rootfs_optin_wrap" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:#7c2d1233;border:1px solid #f9731655">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#fed7aa;font-size:12px;margin:0">
+        <input type="checkbox" id="ps_allow_rootfs" style="width:auto">
+        <span>أوافق صراحةً على إعادة رفع <b class="ltr">/ (JFFS2)</b> مؤقتاً للكتابة لتعديل/إزالة خطاف <b class="ltr">/etc/init.d/rcS</b> (مع نسخة احتياطية <b class="ltr">.docara.bak</b> وفحص <b class="ltr">sh -n</b> وإعادة القفل فوراً).</span>
+      </label>
+    </div>
+    <div class="row-btns" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:10px">
+      <button type="button" class="b-blue" id="btn_ps_refresh" onclick="refreshPersistStatus()">🔄 إعادة فحص الاستمرارية</button>
+      <button type="button" class="b-green" id="btn_ps_install" style="display:none" onclick="installPersistence()">✅ تثبيت التشغيل التلقائي</button>
+      <button type="button" class="b-red" id="btn_ps_uninstall" style="display:none" onclick="uninstallPersistence()">🗑️ إزالة تثبيت DOCARA-Lite</button>
+    </div>
+    <div id="ps_autowake_box" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:#1e1b4b66;border:1px solid #6366f155">
+      <div id="ps_autowake_desc" class="hint" style="margin:0 0 8px;color:#c7d2fe"></div>
+      <div class="row-btns" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">
+        <a class="btn b-purple" href="/admin/api/persist/autowake?os=windows">⬇️ تحميل Auto-Wake لويندوز (.ps1 + DPAPI)</a>
+        <a class="btn b-blue" href="/admin/api/persist/autowake?os=linux">⬇️ تحميل Auto-Wake للينكس / Termux (.sh)</a>
+      </div>
+    </div>
+  </div>
+
   <div class="sec-box">
     <h3 style="margin:0 0 6px;color:#fbbf24">🔄 إعادة تشغيل الراوترين (Smart Reboot Control)</h3>
     <div class="hint" style="margin-bottom:10px">

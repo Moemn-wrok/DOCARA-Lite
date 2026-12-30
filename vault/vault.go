@@ -31,7 +31,7 @@ import (
 )
 
 const (
-	vaultVersion       = "v7.7.1-public"
+	vaultVersion       = "v7.8.0-public"
 	defaultMountPoint  = "/mnt/usb1_1_1"
 	defaultMountOpts   = "rw,nosuid,nodev,noexec,noatime,nodiratime,fmask=0111,dmask=0000,allow_utime=0022,codepage=936,iocharset=utf8,shortname=mixed,errors=remount-ro"
 	maxUploadBytes     = 32 << 20 // 32 MB

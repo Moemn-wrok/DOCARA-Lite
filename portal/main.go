@@ -190,6 +190,8 @@ type Portal struct {
 	qosEngine        string
 	wanIface         string
 	caps             PlatformCaps
+	persistMu        sync.Mutex
+	persist          PersistenceStatus
 	offloadPlan      []offloadStep
 	fwExtraRules     map[string][][]string // guarded by fwMu
 	origDstErrLogged atomic.Bool
@@ -242,7 +244,7 @@ type Portal struct {
 }
 
 const (
-	appVersion    = "v7.7.1-public"
+	appVersion    = "v7.8.0-public"
 	mbBytes       = 1000 * 1000
 	gbBytes       = 1000 * 1000 * 1000
 	soOriginalDst = 80
@@ -635,10 +637,35 @@ func main() {
 	logPath := flag.String("log", "/var/apps/docara.log", "log file path in daemon mode")
 	pidPath := flag.String("pid", "/var/apps/docara.pid", "pid file path")
 	showVer := flag.Bool("version", false, "Print version and license information")
+	persistStatusFlag := flag.Bool("persist-status", false, "Probe and print adaptive reboot persistence status as JSON and exit")
+	installPersistFlag := flag.Bool("install-persist", false, "Install adaptive reboot persistence on supported routers and exit")
+	uninstallPersistFlag := flag.Bool("uninstall-persist", false, "Remove DOCARA-Lite managed reboot persistence and exit")
+	allowRootfsFlag := flag.Bool("allow-rootfs", false, "Explicitly allow Tier 3 remount/edit of jffs2 rootfs (/etc/init.d/rcS)")
 	flag.Parse()
 
 	if *showVer {
 		fmt.Printf("DOCARA-Lite Portal %s\nCopyright (c) 2026 Dr. Ahmed Reda Abdella\nLicense: GNU GPLv3 (https://github.com/DrAhmedReda/DOCARA-Lite)\n", appVersion)
+		return
+	}
+	if *persistStatusFlag || *installPersistFlag || *uninstallPersistFlag {
+		vURL := resolvePersistVaultURL(*cfgPath, *vaultFlag)
+		if *persistStatusFlag {
+			st := probeLocalPersistence(*cfgPath, vURL)
+			b, _ := json.MarshalIndent(st, "", "  ")
+			fmt.Println(string(b))
+			return
+		}
+		var res PersistenceResult
+		if *installPersistFlag {
+			res = installLocalPersistence(*cfgPath, vURL, *allowRootfsFlag)
+		} else {
+			res = uninstallLocalPersistence(*cfgPath, vURL, *allowRootfsFlag)
+		}
+		b, _ := json.MarshalIndent(res, "", "  ")
+		fmt.Println(string(b))
+		if !res.OK {
+			os.Exit(1)
+		}
 		return
 	}
 
@@ -916,6 +943,9 @@ func main() {
 		log.Println("[DRY-RUN] iptables modifications disabled")
 	}
 
+	ps := p.refreshPersistenceStatus()
+	log.Printf("Adaptive Persistence Probe: tier=%d mode=%s installed=%v auto_install=%v vault_managed=%v target=%s", ps.Tier, ps.Mode, ps.Installed, ps.CanAutoInstall, ps.ManagedByVault, ps.TargetPath)
+
 	p.serveSNIGatekeeper(vpnLn)
 	p.serveSpeedShaper(speedLn)
 
@@ -993,6 +1023,12 @@ func main() {
 	mux.HandleFunc("/admin/api/ota/clear", p.handleAdminOTAClear)
 	mux.HandleFunc("/admin/api/ota/apply", p.handleAdminOTAApply)
 	mux.HandleFunc("/admin/api/ota/rollback", p.handleAdminOTARollback)
+
+	// Adaptive Persistence Engine API (v7.8)
+	mux.HandleFunc("/admin/api/persist/status", p.handleAdminPersistStatus)
+	mux.HandleFunc("/admin/api/persist/install", p.handleAdminPersistInstall)
+	mux.HandleFunc("/admin/api/persist/uninstall", p.handleAdminPersistUninstall)
+	mux.HandleFunc("/admin/api/persist/autowake", p.handleAdminPersistAutoWake)
 
 	mux.HandleFunc("/", p.handleRoot)
 

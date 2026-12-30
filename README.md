@@ -1,4 +1,4 @@
-# 🚀 DOCARA-Lite (v7.7.1-public Release)
+# 🚀 DOCARA-Lite (v7.8.0-public Release)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.22%2B%20(Zero%20Deps)-00ADD8.svg)](https://go.dev/)
@@ -17,7 +17,19 @@
 
 ---
 
-## 🆕 أبرز ما يميّز إصدار `v7.7.1-public` (الأداء ثنائي النواة والتحكم العميق)
+## 🆕 أبرز ما يميّز إصدار `v7.8.0-public` (محرك الاستمرارية التكيّفي بعد الريستارت)
+
+* **🔒 محرك الاستمرارية التكيّفي (`Adaptive Persistence Engine` — 4 مستويات أمان):**
+  * **فحص صامت للقراءة فقط عند الإقلاع (`Read-Only Probe`):** يفحص تلقائياً صلاحيات العملية (`euid`)، نوع ومساحة نظام الملفات (`/proc/mounts` و`statfs`)، وأنظمة الإقلاع المتاحة بدون كتابة بايت واحد على القرص.
+  * **Tier 1 (تلقائي آمن 100%):** دعم مباشر لـ **OpenWrt `procd`** (`/etc/init.d/docara_lite`)، و**`systemd`**، و**Asuswrt-Merlin JFFS** (`/jffs/scripts/services-start`)، و**Padavan** (`/etc/storage/post_wan_script.sh`)، و**`/etc/rc.local`**.
+  * **Tier 2 (خطاف المصنع الجاهز):** اكتشاف وحماية الخطافات الخارجية المفعّلة مسبقاً (مثل `/etc/init.d/rcS ➔ /userconfig/watchdog.sh` على **WE ZTE F670L**) أو التثبيت الآمن داخل خطافات المصنع القابلة للكتابة بدون تعديل `rootfs`.
+  * **Tier 3 (تعديل `JFFS2 Rootfs` بموافقة صريحة فقط):** مقفول افتراضياً ولا يُلمس إلا بتفعيل **`-allow-rootfs`** (أو خانة الموافقة الصريحة في `/admin`) مع حارس مساحة حرة لا تقل عن **`512 KB`**، نسخة احتياطية لمرة واحدة **`.docara.bak`**، فحص صياغة **`/bin/sh -n`**، استبدال ذرّي، وإعادة قفل الفلاش **`ro`** فوراً.
+  * **Tier 4 (الفلاش المقفول / `uid!=0` مثل Vodafone H1601P V9):** يميّز تلقائياً بين الوضع المزدوج المُدار عبر **`Vault`** وبين الوضع الفردي (`Volatile RAM`)، ويوفر تنزيل سكربت **«المُوقِظ التلقائي Auto-Wake»** من `/admin` لكلٍّ من **Windows PowerShell** (تشفير بيانات الدخول عبر **Windows DPAPI** بدون كلمات سر نصية) و**Linux / Android Termux** (`chmod 600`).
+* **🎛️ بطاقة تحكم تفاعلية في `/admin` + أوامر CLI مخصصة:** عرض حالة المستوى والبيئة والهدف، إعادة فحص فوري، تثبيت/إزالة نظيفة بعلامات مُدارة (`# >>> DOCARA-LITE PERSIST START/END`)، وأعلام سطر الأوامر الجديدة (`-persist-status`، `-install-persist`، `-uninstall-persist`، `-allow-rootfs`).
+
+---
+
+## ⚡ قدرات الأداء ثنائي النواة والتحكم العميق (منذ `v7.7.1-public`)
 
 * **⚡ استغلال حقيقي للنواتين وتوازن مقاطعات الواي فاي (`Dual-Core Affinity + PCIe IRQ Balance`):**
   * فك قيد الأنوية لجميع خيوط التشغيل داخل `/proc/self/task/*` مع رفع **`runtime.GOMAXPROCS`** تلقائياً لعدد الأنوية الحقيقي (`1 → 2`) على الراوترات التي تقيّد جلسات المستخدم على النواة الأولى فقط (مثل **Vodafone ZTE H1601P V9** تحت `uid=500`).
@@ -95,7 +107,7 @@
    * في أعلى الصفحة دي اضغط الزر الأخضر **`<> Code`** ← اضغط **`Download ZIP`**.
    * بعد التحميل اضغط كليك يمين على الملف المضغوط ← **`Extract All`** وفكّه على سطح المكتب في مجلد اسمه **`DOCARA-Lite`**.
 2. **تحميل ملفات التشغيل الجاهزة (`Binaries`):**
-   * افتح صفحة **[Releases (v7.7.1-public)](https://github.com/DrAhmedReda/DOCARA-Lite/releases/latest)** وانزل لقسم **Assets**.
+   * افتح صفحة **[Releases (v7.8.0-public)](https://github.com/DrAhmedReda/DOCARA-Lite/releases/latest)** وانزل لقسم **Assets**.
    * لو راوترك **ZTE H1601P V9** أو **WE F670L**:
      * للوضع الفردي (راوتر واحد): حمّل **`docara_portal_armv5`**.
      * للوضع المزدوج (راوترين): حمّل **`docara_portal_armv5`** + **`docara_vault_armv5`**.
@@ -232,6 +244,10 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
 | `-daemon` | `false` | تشغيل العملية في الخلفية وفصلها عن جلسة التلنت. |
 | `-log` | `/var/apps/docara.log` | مسار ملف السجل عند التشغيل بوضع `-daemon`. |
 | `-pid` | `/var/apps/docara.pid` | مسار ملف حفظ معرّف العملية (`PID`). |
+| `-persist-status` | `false` | فحص بيئة الاستمرارية بعد الريستارت (قراءة فقط) وطباعة النتيجة بصيغة JSON والخروج. |
+| `-install-persist` | `false` | تثبيت التشغيل التلقائي بعد الريستارت بأمان على الراوترات المدعومة (Tier 1/2، أو Tier 3 مع `-allow-rootfs`). |
+| `-uninstall-persist` | `false` | إزالة خطاف الاستمرارية المُدار بواسطة DOCARA-Lite فقط دون المساس بأي ملفات خارجية. |
+| `-allow-rootfs` | `false` | موافقة صريحة لـ Tier 3 بإعادة رفع `/` (`JFFS2`) مؤقتاً للكتابة لتعديل/إزالة خطاف `/etc/init.d/rcS`. |
 | `-version` | `false` | طباعة رقم الإصدار والرخصة والخروج. |
 
 ### `docara_vault`
@@ -257,7 +273,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
      powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
      ```
 2. **البورتال يعمل لكن تحديد السرعة لا يُطبّق (خاصة على `ZTE H188A` أو راوترات Broadcom/MediaTek):**
-   * تأكد أولاً إنك على إصدار **`v7.6.0-public`** فأحدث (ويُفضّل أحدث إصدار **`v7.7.1-public`**).
+   * تأكد أولاً إنك على إصدار **`v7.6.0-public`** فأحدث (ويُفضّل أحدث إصدار **`v7.8.0-public`**).
    * افتح لوحة التحكم ← تبويب **«الاستثناءات والإعدادات»** ← بطاقة **`🧠 محرك التكيّف وقدرات الهاردوير`**:
      * تحقق من أن **`تجاوز تسريع الهاردوير`** يعرض `✓` (مثل `broadcom_fc ✓` أو `zte_ffe ✓` أو `econet_hwnat ✓`).
      * تحقق من أن **`nat REDIRECT ✓`** (أو `xt_hashlimit ✓`).

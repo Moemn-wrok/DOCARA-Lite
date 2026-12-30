@@ -1,4 +1,4 @@
-# 🚀 DOCARA-Lite (v7.6.0-public Release)
+# 🚀 DOCARA-Lite (v7.7.1-public Release)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.22%2B%20(Zero%20Deps)-00ADD8.svg)](https://go.dev/)
@@ -17,7 +17,21 @@
 
 ---
 
-## 🆕 أبرز ما يميّز إصدار `v7.6.0-public` (محرك التكيّف الذكي)
+## 🆕 أبرز ما يميّز إصدار `v7.7.1-public` (الأداء ثنائي النواة والتحكم العميق)
+
+* **⚡ استغلال حقيقي للنواتين وتوازن مقاطعات الواي فاي (`Dual-Core Affinity + PCIe IRQ Balance`):**
+  * فك قيد الأنوية لجميع خيوط التشغيل داخل `/proc/self/task/*` مع رفع **`runtime.GOMAXPROCS`** تلقائياً لعدد الأنوية الحقيقي (`1 → 2`) على الراوترات التي تقيّد جلسات المستخدم على النواة الأولى فقط (مثل **Vodafone ZTE H1601P V9** تحت `uid=500`).
+  * توزيع تلقائي آمن لمقاطعات **`PCIe/Wi-Fi`** الثانوية (مثل نقل **`IRQ 38`** لشريحة `MT7916` إلى **`CPU1`**) مع تحقق عكسي (`Read-Back`) وتجاهل آمن على الأنظمة أحادية النواة أو غير القابلة للكتابة.
+* **🎮 شرط وحيد وصريح لباقة البلايستيشن (`Explicit VPNLock-Only`):**
+  * إزالة الاعتماد القديم على انتهاء اسم المستخدم برقم `2` بالكامل — تصنيف باقة البلايستيشن والألعاب لكلٍّ من **المشتركين والكروت** يعتمد الآن **حصرياً** على تفعيل خيار **`قفل VPN (VPNLock)`** بغض النظر عن اسم الحساب.
+* **🎛️ مركز التحكم العميق والقياسات الحيّة للراوترين (`Deep Control & Live Telemetry` — `v7.7.0` / `v7.7.1`):**
+  * **طرد فوري من الواي فاي (`wlan_mgr kickoutsta`):** فصل الجهاز لحظياً من الواي فاي فور الضغط على زر الفصل أو حظر الـ MAC على راوتر **ZTE H1601P V9**.
+  * **قياسات هاردوير حقيقية وموثّقة:** توزيع الحمل لكل نواة (`CPU0 / CPU1` على الراوترين بما فيها إصلاح قراءة `/proc/cpufreq` وتنظيف البايتات الصفرية على **WE ZTE F670L**)، التردد الفعلي للمعالج، حرارة شرائح الواي فاي `2.4G / 5G`، وسبب آخر إقلاع (`BootRecord`).
+  * **تزامن حي مع خدمات الراوتر الرسمية:** تحكم مباشر من اللوحة في خدمات `FTP` و`UPnP` و`DMS/DLNA` و`Samba` و`FullCone NAT` و`Anti-ARP-MITM` و`Anti-DoS` وتوزيع ماكات متسلسلة لبورتات السويتش لمنع `MAC Flapping`.
+
+---
+
+## 🧠 قدرات «محرك التكيّف الذكي» (منذ `v7.6.0-public`)
 
 * **🧠 فحص قدرات الكيرنل تلقائياً عند الإقلاع (`Active Capability Probe`):** يختبر البورتال فور تشغيله شريحة الراوتر وموديولات الفايروول الفعلية (`nat REDIRECT`، `xt_mac`، `xt_REJECT`، `xt_hashlimit`، `ip6tables`) داخل سلاسل اختبار مؤقتة تُحذف في نفس اللحظة، ويختار تلقائياً أفضل مسار لتحديد السرعة والحساب بدون أي تخمين.
 * **⚡ تعطيل تسريع الهاردوير تلقائياً حسب الشريحة (`Multi-Vendor Offload Engine`):**
@@ -81,7 +95,7 @@
    * في أعلى الصفحة دي اضغط الزر الأخضر **`<> Code`** ← اضغط **`Download ZIP`**.
    * بعد التحميل اضغط كليك يمين على الملف المضغوط ← **`Extract All`** وفكّه على سطح المكتب في مجلد اسمه **`DOCARA-Lite`**.
 2. **تحميل ملفات التشغيل الجاهزة (`Binaries`):**
-   * افتح صفحة **[Releases (v7.6.0-public)](https://github.com/DrAhmedReda/DOCARA-Lite/releases/latest)** وانزل لقسم **Assets**.
+   * افتح صفحة **[Releases (v7.7.1-public)](https://github.com/DrAhmedReda/DOCARA-Lite/releases/latest)** وانزل لقسم **Assets**.
    * لو راوترك **ZTE H1601P V9** أو **WE F670L**:
      * للوضع الفردي (راوتر واحد): حمّل **`docara_portal_armv5`**.
      * للوضع المزدوج (راوترين): حمّل **`docara_portal_armv5`** + **`docara_vault_armv5`**.
@@ -175,8 +189,8 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
 
 * **بوابة دخول وحساب استهلاك دقيق (`Captive Portal + Exact Byte Accounting`):** عدّاد بايتات بنظامي WE العشري وMikroTik الثنائي، فصل فوري بدون تسريب (`Zero-Overshoot`)، ودخول تلقائي بالكوكيز (`MAC + Cookie`).
 * **محرك كروت مستقل بالكامل (`🎟️ Vouchers`):** توليد حتى **1000 كارت** فريد دفعة واحدة بدون تكرار، أنظمة وقت أو جيجابايت أو كليهما، بدء الاحتساب مع أول تسجيل دخول، طباعة جماعية، وحذف تلقائي للمنتهي (`Auto-Purge`).
-* **تحديد سرعة ذكي + قفل VPN SNI (`Go-Shaper + Adaptive Fallback`):** تحديد سرعة التحميل والرفع لكل مشترك/كارت (`Token-Bucket` مع تحديث حي بدون قطع TCP + حظر QUIC + Fallback لـ `xt_hashlimit`)، وقفل باقات الألعاب والبلايستيشن على نطاقات `TLS SNI`.
-* **حظر الأجهزة بالـ MAC على مستوى الكيرنل (`🚫 Blocked MACs`):** حظر وفك حظر فوري من جدول الجلسات أو جدول عملاء الواي فاي.
+* **تحديد سرعة ذكي + قفل VPN SNI (`Go-Shaper + Adaptive Fallback`):** تحديد سرعة التحميل والرفع لكل مشترك/كارت (`Token-Bucket` مع تحديث حي بدون قطع TCP + حظر QUIC + Fallback لـ `xt_hashlimit`)، وقفل باقات الألعاب والبلايستيشن على نطاقات `TLS SNI` بالاعتماد حصرياً على تفعيل `VPNLock`.
+* **حظر وطرد فوري للأجهزة (`🚫 Blocked MACs + Wi-Fi Kickout`):** حظر وفك حظر فوري على مستوى الكيرنل مع طرد لحظي من الواي فاي (`kickoutsta`) على راوترات ZTE المدعومة.
 * **محرك تكيّف متعدد الشرائح (`Adaptive Engine`):** يدعم تلقائياً `ZXIC`، `Broadcom`، `MediaTek/EcoNet`، `Realtek`، و`Generic Linux` عبر 5 معماريات (`armv5`, `armv7`, `arm64`, `mips`, `mipsle`).
 * **تزامن كامل في الاتجاهين للواي فاي والـ Band Steering:** مزامنة فورية بدون ريستارت بين البورتال وصفحة الراوتر الرسمية وشريحة البث على راوترات ZTE المدعومة.
 * **بوت تليجرام متكامل:** رسالة مثبتة حيّة معزولة، إشعارات دخول/خروج، أوامر إدارة (`/status`, `/add`, `/extend`, `/speed`, `/kick`, `/ping on|off`)، واستعادة تلقائية بعد قطع الكهرباء.
@@ -184,7 +198,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
   * سيرفر **`Auto-Static DHCP`** يثبّت لكل جهاز IP دائم تلقائياً.
   * فحص خمول حقيقي (`Layer-2 ARP Keepalive`) + كلب حراسة (`watchdog.sh`) + إصلاح تلقائي للفلاشة بـ `fsck.fat`.
   * تحديثات هوائية (**`OTA Upgrade + Auto-Rollback`**) بضغطة زر مع فحص المعمارية تلقائياً.
-  * مركز تحكم الراوترين والفايبر (`PON / Optical / SFF-8472 / VoIP / Wi-Fi / Ports / LEDs`).
+  * مركز تحكم الراوترين والفايبر والقياسات الحيّة (`CPU0/CPU1 / Wi-Fi Temps / BootRecord / Services / PON / Optical / SFF-8472 / VoIP / Wi-Fi / Ports / LEDs`).
 
 ---
 
@@ -243,7 +257,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
      powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
      ```
 2. **البورتال يعمل لكن تحديد السرعة لا يُطبّق (خاصة على `ZTE H188A` أو راوترات Broadcom/MediaTek):**
-   * تأكد أولاً إنك على إصدار **`v7.6.0-public`** فأحدث.
+   * تأكد أولاً إنك على إصدار **`v7.6.0-public`** فأحدث (ويُفضّل أحدث إصدار **`v7.7.1-public`**).
    * افتح لوحة التحكم ← تبويب **«الاستثناءات والإعدادات»** ← بطاقة **`🧠 محرك التكيّف وقدرات الهاردوير`**:
      * تحقق من أن **`تجاوز تسريع الهاردوير`** يعرض `✓` (مثل `broadcom_fc ✓` أو `zte_ffe ✓` أو `econet_hwnat ✓`).
      * تحقق من أن **`nat REDIRECT ✓`** (أو `xt_hashlimit ✓`).

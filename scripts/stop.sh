@@ -50,6 +50,16 @@ iptables -X DOCARA_FWD_DN > /tmp/docara_stop.err 2>&1
 iptables -X DOCARA_ACCT_UP > /tmp/docara_stop.err 2>&1
 iptables -X DOCARA_ACCT_DN > /tmp/docara_stop.err 2>&1
 
+if command -v ip6tables > /tmp/docara_stop.err 2>&1; then
+  n6=0
+  while [ "$n6" -lt 8 ]; do
+    ip6tables -D FORWARD -i "$LAN_IFACE" ! -o "$LAN_IFACE" -j DOCARA_FWD6 > /tmp/docara_stop.err 2>&1 || break
+    n6=$((n6 + 1))
+  done
+  ip6tables -F DOCARA_FWD6 > /tmp/docara_stop.err 2>&1
+  ip6tables -X DOCARA_FWD6 > /tmp/docara_stop.err 2>&1
+fi
+
 ifconfig "${LAN_IFACE}:1" down > /tmp/docara_stop.err 2>&1
 sync
 rm -f /tmp/docara_stop.err

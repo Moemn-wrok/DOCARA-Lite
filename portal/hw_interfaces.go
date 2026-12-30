@@ -54,6 +54,13 @@ func collectLocalHardwareMetrics(cpuPct int) HardwareMetrics {
 			hw.TempSource = "/proc/tempsensor"
 		}
 	}
+	if !hw.TempValid {
+		if tc, src, ok := readGenericTempSensor(); ok {
+			hw.TempC = tc
+			hw.TempValid = true
+			hw.TempSource = src
+		}
+	}
 	if b, err := os.ReadFile("/proc/power_ctl/paramset"); err == nil {
 		hw.TempWarnC, hw.TempCritC = parsePowerCtlLimits(string(b))
 	}
@@ -62,6 +69,9 @@ func collectLocalHardwareMetrics(cpuPct int) HardwareMetrics {
 
 func collectLocalSwitchPortStatuses() map[int]SwitchPortStatus {
 	res := make(map[int]SwitchPortStatus)
+	if !binExists("sendcmd") {
+		return res
+	}
 	out, err := runCmdTimeout(6*time.Second, "/bin/sh", "-c",
 		`for i in 0 1 2 3; do echo "@@P:$i@@"; sendcmd 1 switch_mgr getPortStatus $i; done`)
 	if err != nil && out == "" {
@@ -274,6 +284,17 @@ func (p *Portal) collectLocalVFInterfaces(ports []map[string]interface{}, ssidsA
 					"is_peer":    pt["is_peer_link"],
 				}
 			}
+			// Fallback to Linux sysfs speed/duplex when switch_mgr is unavailable (Broadcom/MTK/Generic)
+			if running && (linkSpeed == "" || linkSpeed == "-") {
+				spB, _ := os.ReadFile("/sys/class/net/" + name + "/speed")
+				dpB, _ := os.ReadFile("/sys/class/net/" + name + "/duplex")
+				if sLbl := formatSysfsLinkSpeed(string(spB), string(dpB)); sLbl != "" {
+					linkSpeed = sLbl
+				}
+			}
+			if row < 0 && !binExists("sendcmd") {
+				canLinkCfg = false
+			}
 			// Physical ethernet ports unlocked (v7.4) — peer/bridge roles remain annotated for UI double-confirm
 			_ = peerIf
 		} else if itype == "wifi" {
@@ -296,7 +317,7 @@ func (p *Portal) collectLocalVFInterfaces(ports []map[string]interface{}, ssidsA
 				}
 			}
 		} else if itype == "bridge" {
-			disp = "LAN Bridge (br0)"
+			disp = "LAN Bridge (" + name + ")"
 			protected = true
 		} else if itype == "wan" {
 			if strings.HasPrefix(name, "ppp") {

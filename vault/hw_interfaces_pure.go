@@ -200,15 +200,37 @@ func parseVaultMemInfoMB(raw string) (totalMB, availMB, usedMB uint64, usedPct i
 func parseVaultTempSensor(raw string) (int, bool) {
 	for _, ln := range strings.Split(raw, "\n") {
 		t := strings.TrimSpace(ln)
+		if t == "" {
+			continue
+		}
 		low := strings.ToLower(t)
-		if strings.HasPrefix(low, "temper value:") || strings.HasPrefix(low, "temp:") {
+		if strings.HasPrefix(low, "src=") {
+			continue
+		}
+		if strings.Contains(low, "temp") {
 			if idx := strings.IndexByte(t, ':'); idx >= 0 {
-				f := strings.Fields(strings.TrimSpace(t[idx+1:]))
-				if len(f) > 0 {
-					if v, err := strconv.Atoi(strings.TrimSuffix(f[0], "C")); err == nil && v > -20 && v < 160 {
-						return v, true
+				for _, tok := range strings.Fields(strings.TrimSpace(t[idx+1:])) {
+					tok = strings.TrimRight(tok, "°Cc,;")
+					if fv, err := strconv.ParseFloat(tok, 64); err == nil {
+						if fv >= 1000 && fv < 160000 {
+							fv = fv / 1000.0
+						}
+						iv := int(fv + 0.5)
+						if iv > 0 && iv < 160 {
+							return iv, true
+						}
 					}
 				}
+			}
+		}
+		clean := strings.TrimRight(t, "°Cc")
+		if fv, err := strconv.ParseFloat(strings.TrimSpace(clean), 64); err == nil {
+			if fv >= 1000 && fv < 160000 {
+				fv = fv / 1000.0
+			}
+			iv := int(fv + 0.5)
+			if iv > 0 && iv < 160 {
+				return iv, true
 			}
 		}
 	}

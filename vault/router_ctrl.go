@@ -780,27 +780,47 @@ func parseWSCProfileKey(raw string) string {
 	return ""
 }
 
+func sanitizeShellIface(iface string) string {
+	iface = strings.TrimSpace(iface)
+	if iface == "" {
+		return "br0"
+	}
+	for i := 0; i < len(iface); i++ {
+		c := iface[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+		if !ok {
+			return "br0"
+		}
+	}
+	return iface
+}
+
 func parseBridgePortsOrder(brctlShow string) map[int]string {
+	return parseBridgePortsOrderOn(brctlShow, "br0")
+}
+
+func parseBridgePortsOrderOn(brctlShow, lanIface string) map[int]string {
+	lanIface = sanitizeShellIface(lanIface)
 	res := make(map[int]string)
-	inBr0 := false
+	inBr := false
 	portNo := 0
 	for _, ln := range strings.Split(brctlShow, "\n") {
 		f := strings.Fields(ln)
 		if len(f) == 0 {
 			continue
 		}
-		if f[0] == "br0" && len(f) >= 4 {
-			inBr0 = true
+		if f[0] == lanIface && len(f) >= 4 {
+			inBr = true
 			portNo = 1
 			res[portNo] = f[3]
 			continue
 		}
-		if inBr0 {
+		if inBr {
 			if len(f) == 1 && !strings.HasPrefix(ln, "bridge") {
 				portNo++
 				res[portNo] = f[0]
 			} else {
-				inBr0 = false
+				inBr = false
 			}
 		}
 	}
@@ -808,10 +828,14 @@ func parseBridgePortsOrder(brctlShow string) map[int]string {
 }
 
 func findPeerInterfaceFromBridge(brctlShow, brctlMacs string, peerMACs []string) string {
+	return findPeerInterfaceFromBridgeOn(brctlShow, brctlMacs, "br0", peerMACs)
+}
+
+func findPeerInterfaceFromBridgeOn(brctlShow, brctlMacs, lanIface string, peerMACs []string) string {
 	if len(peerMACs) == 0 {
 		return ""
 	}
-	portToIf := parseBridgePortsOrder(brctlShow)
+	portToIf := parseBridgePortsOrderOn(brctlShow, lanIface)
 	want := make(map[string]bool)
 	for _, m := range peerMACs {
 		mu := strings.ToLower(strings.TrimSpace(m))
@@ -1210,15 +1234,16 @@ func (rc *RouterController) collectStatus(target string) RouterStatusPayload {
 		res.LEDPersist = auth.VFLedOff
 	}
 
-	script := strings.TrimSpace(`
+	LANBr := sanitizeShellIface(rc.lanIface)
+	script := fmt.Sprintf("LAN=%s\n", LANBr) + strings.TrimSpace(`
 echo "@@SEC:UPTIME@@"; cat /proc/uptime
 echo "@@SEC:MEM@@"; cat /proc/meminfo
 echo "@@SEC:DATE@@"; date "+%Y-%m-%d %H:%M:%S"
-echo "@@SEC:BRMAC@@"; cat /sys/class/net/br0/address
+echo "@@SEC:BRMAC@@"; cat /sys/class/net/$LAN/address
 echo "@@SEC:LINKS@@"; for p in eth0 eth1 eth2 eth3; do [ -d "/sys/class/net/$p" ] && echo "$p $(cat /sys/class/net/$p/operstate) $(cat /sys/class/net/$p/carrier)"; done
 echo "@@SEC:PORTSPEED@@"; [ -r /proc/laninfo/portspeed ] && cat /proc/laninfo/portspeed
 echo "@@SEC:BRSHOW@@"; brctl show
-echo "@@SEC:BRMACS@@"; brctl showmacs br0
+echo "@@SEC:BRMACS@@"; brctl showmacs "$LAN"
 echo "@@SEC:IWCFG@@"; iwconfig
 echo "@@SEC:ETH@@"; sendcmd 1 DB p EthPortConfProduct
 echo "@@SEC:PBIND@@"; sendcmd 1 DB p PortBinding
@@ -1231,7 +1256,7 @@ echo "@@SEC:PPP@@"; sendcmd 1 DB p PPPIF
 echo "@@SEC:DSL@@"; sendcmd 1 DB p DSLLine
 echo "@@SEC:CPUINFO@@"; cat /proc/cpuinfo
 echo "@@SEC:CPUSTAT@@"; awk 'NR==1' /proc/stat
-echo "@@SEC:TEMP@@"; [ -r /proc/tempsensor ] && cat /proc/tempsensor
+echo "@@SEC:TEMP@@"; if [ -r /proc/tempsensor ]; then echo "SRC=/proc/tempsensor"; cat /proc/tempsensor; elif [ -r /sys/class/thermal/thermal_zone0/temp ]; then echo "SRC=/sys/class/thermal/thermal_zone0/temp"; cat /sys/class/thermal/thermal_zone0/temp; elif [ -r /proc/dmu/temperature ]; then echo "SRC=/proc/dmu/temperature"; cat /proc/dmu/temperature; fi
 echo "@@SEC:SWST@@"; for i in 0 1 2 3; do echo "PORT=$i"; sendcmd 1 switch_mgr getPortStatus $i; done
 echo "@@SEC:NETDEV@@"; cat /proc/net/dev
 echo "@@SEC:IFMETA@@"; E=/tmp/doc_if.err; [ -w /dev/null ] && E=/dev/null; for d in /sys/class/net/*; do n=${d##*/}; echo "$n|$(cat $d/address 2>$E)|$(cat $d/mtu 2>$E)|$(cat $d/flags 2>$E)|$(cat $d/operstate 2>$E)|$(cat $d/carrier 2>$E)"; done; [ "$E" != "/dev/null" ] && rm -f "$E"
@@ -1273,7 +1298,7 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 			}
 		}
 	}
-	peerIf := findPeerInterfaceFromBridge(sec["BRSHOW"], sec["BRMACS"], peerMACs)
+	peerIf := findPeerInterfaceFromBridgeOn(sec["BRSHOW"], sec["BRMACS"], LANBr, peerMACs)
 
 	// Detect isolated Bridge Port on WE (LAN1 / eth0 via PortBinding BRPORT2 <-> BRPORT17)
 	hasBridgeOnLAN1 := false
@@ -1296,7 +1321,14 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 	if tc, ok := parseVaultTempSensor(sec["TEMP"]); ok {
 		hw.TempC = tc
 		hw.TempValid = true
-		hw.TempSource = "/proc/tempsensor"
+		tempSrc := "/proc/tempsensor"
+		for _, tl := range strings.Split(sec["TEMP"], "\n") {
+			if strings.HasPrefix(strings.TrimSpace(tl), "SRC=") {
+				tempSrc = strings.TrimPrefix(strings.TrimSpace(tl), "SRC=")
+				break
+			}
+		}
+		hw.TempSource = tempSrc
 	}
 	res.HW = hw
 	swMap := parseVaultSwitchBlock(sec["SWST"])

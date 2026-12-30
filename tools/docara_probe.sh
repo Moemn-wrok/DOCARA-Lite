@@ -23,7 +23,7 @@ find_bin() {
 }
 
 echo "========================================================"
-echo "   DOCARA-Lite Router Compatibility Probe (v7.5.0-public) "
+echo "   DOCARA-Lite Router Compatibility Probe (v7.6.0-public) "
 echo "========================================================"
 
 # 1. Architecture & Kernel (with /proc fallbacks for minimal BusyBox like F670L)
@@ -125,7 +125,7 @@ fi
 
 # 4. Storage / USB Mounts
 echo "[4] USB / Writable Storage:"
-USB_FOUND=$(grep -E '/mnt/usb|/media|/tmp/mnt' /proc/mounts 2>"$NULL")
+USB_FOUND=$(grep -E '/mnt/usb|/mnt/sd|/media|/tmp/mnt' /proc/mounts 2>"$NULL")
 if [ -n "$USB_FOUND" ]; then
   echo "$USB_FOUND" | while read -r _dev _mnt _fs _opts _rest; do
     echo "    -> $_dev on $_mnt ($_fs)"
@@ -157,18 +157,65 @@ else
   echo "    -> iptables binary NOT FOUND!"
 fi
 
-# 6. Helper Utilities
+# 6. Helper Utilities (Multi-Vendor: ZXIC, Broadcom, MediaTek/EcoNet, Generic)
 echo "[6] Helper Tools:"
-for bin in curl wget sendcmd brctl iwconfig ip arp; do
+for bin in curl wget sendcmd brctl iwconfig wlandiagcli wl ethswctl ip arp tc ip6tables fcctl fc archerctl; do
   _p=$(find_bin "$bin")
   if [ -n "$_p" ]; then
     echo "    -> $bin : found ($_p)"
   fi
 done
 
-# 7. Hardware Offload Detection (ZTE FFE/NPU)
+# 7. Multi-Vendor Hardware Offload, WAN, QoS & Thermal Detection
+echo "[7] Hardware Offload, WAN & QoS Modules:"
+_off_any=0
 if [ -e /proc/zte/sys/ffe/ffeinfo ]; then
-  echo "[7] ZTE FFE Offload: Detected (/proc/zte/sys/ffe/ffeinfo) - auto-handled by DOCARA-Lite"
+  echo "    -> Offload : ZTE ZXIC FFE/NPU (/proc/zte/sys/ffe/ffeinfo) - auto-handled"
+  _off_any=1
+fi
+if [ -n "$(find_bin fcctl)" ] || [ -n "$(find_bin fc)" ] || [ -e /proc/fcache ]; then
+  echo "    -> Offload : Broadcom Flow Cache (fc/fcctl) - auto-handled"
+  _off_any=1
+fi
+if [ -e /proc/tc3162/hwnat_off ] || [ -e /proc/hwnat/hwnat_enable ]; then
+  echo "    -> Offload : MediaTek/EcoNet HWNAT - auto-handled"
+  _off_any=1
+fi
+if [ -e /proc/fast_nat ] || [ -e /proc/sys/net/netfilter/nf_conntrack_fastnat ]; then
+  echo "    -> Offload : FastNAT procfs - auto-handled"
+  _off_any=1
+fi
+if [ "$_off_any" = "0" ]; then
+  echo "    -> Offload : None detected (standard Linux stack)"
+fi
+if [ -r /proc/net/route ]; then
+  _wan=""
+  while read -r _if _dst _gw _flg _rc _use _met _msk _rest; do
+    if [ "$_dst" = "00000000" ] && [ "$_msk" = "00000000" ] && [ "$_if" != "lo" ]; then
+      _wan="$_if"
+      break
+    fi
+  done < /proc/net/route
+  [ -n "$_wan" ] && echo "    -> WAN Iface : $_wan (from /proc/net/route)"
+fi
+if [ -n "$IPT_BIN" ] && [ "$IPT_OK" = "1" ]; then
+  "$IPT_BIN" -N DOCARA_P_TMP >"$NULL" 2>&1
+  "$IPT_BIN" -A DOCARA_P_TMP -m mac --mac-source 00:11:22:33:44:55 -j RETURN >"$NULL" 2>&1 && echo "    -> xt_mac      : OK" || echo "    -> xt_mac      : MISSING (IP-only fallback)"
+  "$IPT_BIN" -A DOCARA_P_TMP -p udp --dport 443 -j REJECT >"$NULL" 2>&1 && echo "    -> xt_REJECT   : OK" || echo "    -> xt_REJECT   : MISSING (DROP fallback)"
+  if "$IPT_BIN" -A DOCARA_P_TMP -m hashlimit --hashlimit-above 125kb/sec --hashlimit-burst 64kb --hashlimit-mode srcip --hashlimit-name dp_t -j DROP >"$NULL" 2>&1; then
+    echo "    -> xt_hashlimit: OK (byte-mode kb/sec)"
+  elif "$IPT_BIN" -A DOCARA_P_TMP -m hashlimit --hashlimit-above 100/sec --hashlimit-burst 50 --hashlimit-mode srcip --hashlimit-name dp_t -j DROP >"$NULL" 2>&1; then
+    echo "    -> xt_hashlimit: OK (packet-mode /sec)"
+  else
+    echo "    -> xt_hashlimit: MISSING"
+  fi
+  "$IPT_BIN" -F DOCARA_P_TMP >"$NULL" 2>&1
+  "$IPT_BIN" -X DOCARA_P_TMP >"$NULL" 2>&1
+fi
+if [ -r /proc/tempsensor ]; then
+  echo "    -> Thermal     : /proc/tempsensor"
+elif [ -r /sys/class/thermal/thermal_zone0/temp ]; then
+  echo "    -> Thermal     : /sys/class/thermal/thermal_zone0/temp"
 fi
 
 rm -f /tmp/docara_probe.null

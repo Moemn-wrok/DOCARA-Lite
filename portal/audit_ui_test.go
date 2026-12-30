@@ -110,6 +110,8 @@ func TestAdminUI_RouterIsolationStructureAndGuards(t *testing.T) {
 		`id="set_ev_max_ram"`,
 		`id="ev_max_ram"`,
 		`id="blocked_mac_list"`,
+		`id="hw_caps_card"`,
+		`id="cap_modules"`,
 		`data-rsub="wifi"`,
 		`data-rsub="pon"`,
 		`data-rsub="leds_creds"`,

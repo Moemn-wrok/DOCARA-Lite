@@ -153,9 +153,13 @@ func TestVouchers_NoFalseVPNOnTrailing2(t *testing.T) {
 	if !isAccountPS("685012", vpnVoucher, true) {
 		t.Fatalf("VPN-locked voucher must be marked as PS/VPN")
 	}
-	legacyUser := UserConfig{Username: "ahmed2", VPNLock: false}
-	if !isAccountPS("ahmed2", legacyUser, false) {
-		t.Fatalf("legacy regular user ahmed2 should retain PS heuristic")
+	userWith2NoVPN := UserConfig{Username: "ahmed2", VPNLock: false}
+	if isAccountPS("ahmed2", userWith2NoVPN, false) || isPSUser("ahmed2", userWith2NoVPN) {
+		t.Fatalf("regular user ending in '2' without VPNLock must NOT be marked as PS/VPN")
+	}
+	userNo2WithVPN := UserConfig{Username: "ahmed", VPNLock: true}
+	if !isAccountPS("ahmed", userNo2WithVPN, false) || !isPSUser("ahmed", userNo2WithVPN) {
+		t.Fatalf("regular user with VPNLock enabled must ALWAYS be marked as PS/VPN regardless of username")
 	}
 	if q, err := computeVoucherQuotaBytes(100, "mb"); err != nil || q != 100000000 {
 		t.Fatalf("100 MB must equal 100,000,000 B (WE decimal standard), got (%d, %v)", q, err)

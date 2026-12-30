@@ -680,3 +680,31 @@ func parseVaultServicesSection(raw string) map[string]bool {
 	}
 	return res
 }
+
+// splitSections splits @@SEC:<KEY>@@ blocks safely, stripping NUL padding emitted by
+// fixed-buffer ZTE procfs entries (such as /proc/cpufreq on F670L).
+func splitSections(raw string) map[string]string {
+	raw = strings.ReplaceAll(raw, "\x00", "")
+	res := make(map[string]string)
+	var curKey string
+	var curBuf strings.Builder
+	for _, ln := range strings.Split(raw, "\n") {
+		t := strings.TrimSpace(ln)
+		if strings.HasPrefix(t, "@@SEC:") && strings.HasSuffix(t, "@@") {
+			if curKey != "" {
+				res[curKey] = curBuf.String()
+			}
+			curKey = strings.TrimSuffix(strings.TrimPrefix(t, "@@SEC:"), "@@")
+			curBuf.Reset()
+			continue
+		}
+		if curKey != "" {
+			curBuf.WriteString(ln)
+			curBuf.WriteByte('\n')
+		}
+	}
+	if curKey != "" {
+		res[curKey] = curBuf.String()
+	}
+	return res
+}

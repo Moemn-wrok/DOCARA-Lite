@@ -132,3 +132,21 @@ fe8000000000000076866ffffe5a95e3 0a 40 20 80      br0`
 		t.Fatalf("unexpected Broadcom QoS label: %s", lbl)
 	}
 }
+
+func TestAdaptive_SysfsLinkSpeed(t *testing.T) {
+	cases := []struct {
+		sp, dp, want string
+	}{
+		{"1000\n", "full\n", "1000 Mbps Full"},
+		{"100", "half", "100 Mbps Half"},
+		{"2500", "full", "2.5 Gbps Full"},
+		{"10000", "full", "10 Gbps Full"},
+		{"-1", "unknown", ""},
+		{"", "", ""},
+	}
+	for _, tc := range cases {
+		if got := formatSysfsLinkSpeed(tc.sp, tc.dp); got != tc.want {
+			t.Fatalf("formatSysfsLinkSpeed(%q,%q) = %q, want %q", tc.sp, tc.dp, got, tc.want)
+		}
+	}
+}

@@ -392,3 +392,28 @@ func formatAdaptiveQoSLabel(caps PlatformCaps, vpnPort int) string {
 	}
 	return base
 }
+
+// formatSysfsLinkSpeed formats standard Linux /sys/class/net/<if>/speed (Mbps) and /duplex
+// as a fallback when ZTE switch_mgr is unavailable (e.g. Broadcom/MediaTek/Generic routers).
+func formatSysfsLinkSpeed(speedRaw, duplexRaw string) string {
+	sp, err := strconv.Atoi(strings.TrimSpace(speedRaw))
+	if err != nil || sp <= 0 || sp > 100000 {
+		return ""
+	}
+	var label string
+	if sp >= 2500 && sp%1000 == 0 {
+		label = fmt.Sprintf("%d Gbps", sp/1000)
+	} else if sp == 2500 {
+		label = "2.5 Gbps"
+	} else {
+		label = fmt.Sprintf("%d Mbps", sp)
+	}
+	dp := strings.ToLower(strings.TrimSpace(duplexRaw))
+	switch dp {
+	case "full":
+		label += " Full"
+	case "half":
+		label += " Half"
+	}
+	return label
+}

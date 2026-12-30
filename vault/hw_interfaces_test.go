@@ -35,3 +35,22 @@ func TestVaultHW_SequentialPortMACsWE(t *testing.T) {
 		t.Fatalf("WE sequential plan mismatch: %+v", plan)
 	}
 }
+
+func TestVaultHW_GenericThermalFallbacks(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int
+		ok   bool
+	}{
+		{"SRC=/proc/tempsensor\nTemper Value: 53\n", 53, true},
+		{"SRC=/sys/class/thermal/thermal_zone0/temp\n57600\n", 58, true},
+		{"SRC=/proc/dmu/temperature\nCPU Temp: 62.4 C\n", 62, true},
+		{"0\n", 0, false},
+	}
+	for _, tc := range cases {
+		got, ok := parseVaultTempSensor(tc.raw)
+		if ok != tc.ok || (ok && got != tc.want) {
+			t.Fatalf("parseVaultTempSensor(%q) = (%d,%v), want (%d,%v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+}

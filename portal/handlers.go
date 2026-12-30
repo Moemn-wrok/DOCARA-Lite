@@ -742,6 +742,7 @@ func (p *Portal) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 		"vpn_sni_domains":        p.vpnDomains,
 		"qos_engine":             p.qosEngine,
 		"hw_caps":                p.caps,
+		"lan_iface":              p.cfg.LanIface,
 		"wan_iface":              p.wanIface,
 		"wan_rx":                 formatRateBits(p.wanRxBps),
 		"wan_tx":                 formatRateBits(p.wanTxBps),

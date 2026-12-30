@@ -404,7 +404,12 @@ async function loadOverview(force){
     document.getElementById('saved_at').textContent = d.saved_at || '-';
     document.getElementById('mt_seq').textContent = d.mikrotik_seq;
     document.getElementById('ka_hdr').textContent = kaSec > 0 ? (kaSec + 's') : 'OFF';
-    document.getElementById('qos_eng').textContent = d.qos_engine || '-';
+    var qosEl = document.getElementById('qos_eng');
+    qosEl.textContent = d.qos_engine || '-';
+    if(d.hw_caps){
+      renderAdaptiveCaps(d.hw_caps);
+      qosEl.title = (d.hw_caps.vendor || 'Linux') + ' (' + (d.hw_caps.arch || '-') + ') | LAN=' + (d.hw_caps.lan_iface || '-') + ' | WAN=' + (d.hw_caps.wan_iface || '-');
+    }
     document.getElementById('pin_id').textContent = d.pin_msg_id || 0;
     document.getElementById('vpn_port').textContent = ':' + d.vpn_proxy_port;
     document.getElementById('st_users').textContent = (d.online_users || 0) + '/' + (d.total_users || (d.users||[]).length);
@@ -919,12 +924,52 @@ async function loadDHCP(){
     }).join('');
   }catch(e){ badge.textContent = 'خطأ اتصال'; badge.className = 'pill-off'; }
 }
+function renderAdaptiveCaps(c){ // adaptive-ui
+  if(!c) return;
+  var elV = document.getElementById('cap_vendor');
+  if(!elV) return;
+  elV.textContent = (c.vendor || 'Generic-Linux') + ' (' + (c.arch || '-') + ')';
+  document.getElementById('cap_ifaces').textContent = 'LAN: ' + (c.lan_iface || 'br0') + '  |  WAN: ' + (c.wan_iface || 'auto');
+  var offList = (c.offload_handlers && c.offload_handlers.length) ? c.offload_handlers.join(' + ') : 'None (Pure Linux)';
+  document.getElementById('cap_offload').textContent = offList + ((c.offload_handlers && c.offload_handlers.length) ? (c.offload_disabled ? ' ✓' : ' !') : '');
+  document.getElementById('cap_qos').textContent = c.qos_mode || '-';
+  var modBox = document.getElementById('cap_modules');
+  if(modBox){
+    var pill = function(name, ok, extra){
+      var cls = ok ? 'pill-on' : 'pill-off';
+      var mark = ok ? '✓' : '✕';
+      return '<span class="' + cls + ' ltr">' + escHtml(name + (extra ? ' (' + extra + ')' : '') + ' ' + mark) + '</span>';
+    };
+    var items = [
+      pill('nat REDIRECT', !!c.ipt_redirect_ok),
+      pill('xt_mac', !!c.ipt_mac_ok),
+      pill('xt_REJECT', !!c.ipt_reject_ok),
+      pill('xt_hashlimit', !!c.ipt_hashlimit_mode, c.ipt_hashlimit_mode || 'off'),
+      pill('IPv6 Guard', !!c.ipv6_guard_active, c.ipv6_global_active ? 'dual-stack' : 'v4-only'),
+      pill('sendcmd', !!c.sendcmd_found),
+      pill('tc', !!c.tc_bin_found)
+    ];
+    if(c.switch_tool) items.push('<span class="pill-pri ltr">Switch: ' + escHtml(c.switch_tool) + '</span>');
+    if(c.wifi_tool) items.push('<span class="pill-pur ltr">Wi-Fi: ' + escHtml(c.wifi_tool) + '</span>');
+    modBox.innerHTML = items.join('');
+  }
+  var warnBox = document.getElementById('cap_warnings');
+  if(warnBox){
+    if(c.warnings && c.warnings.length){
+      warnBox.style.display = '';
+      warnBox.innerHTML = '⚠️ <b>تنبيهات التوافق:</b> ' + c.warnings.map(escHtml).join(' • ');
+    } else {
+      warnBox.style.display = 'none';
+      warnBox.textContent = '';
+    }
+  }
+}
 async function saveDHCPConfig(){
   var dnsList = document.getElementById('dhcp_dns').value.split(',').map(function(x){ return x.trim(); }).filter(Boolean);
   var srvIP = lastDHCPServerIP || getVaultIP();
   var payload = {
     enabled: document.getElementById('dhcp_enabled').checked,
-    iface: 'br0',
+    iface: (lastData && lastData.lan_iface) || 'br0',
     gateway: document.getElementById('dhcp_gw').value.trim() || '10.0.0.1',
     dns: dnsList.length ? dnsList : ['10.0.0.1'],
     subnet_mask: '255.255.255.0',

@@ -1092,6 +1092,21 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
     </div>
   </div>
 
+  <div class="sec-box" id="hw_caps_card">
+    <h3 style="margin:0 0 6px;color:#38bdf8">🧠 محرك التكيّف وقدرات الهاردوير (Adaptive Engine)</h3>
+    <div class="hint" style="margin-bottom:8px">
+      يفحص البورتال شريحة الراوتر وموديولات الكيرنل تلقائياً عند الإقلاع لتشغيل أفضل مسار لتحديد السرعة وتجاوز تسريع الهاردوير بدون أي تعديل يدوي.
+    </div>
+    <div class="form-grid" style="margin-bottom:8px">
+      <div class="stat" style="margin:0"><div class="k">الشريحة / المعمارية</div><div class="v ltr" id="cap_vendor" style="font-size:14px">-</div></div>
+      <div class="stat" style="margin:0"><div class="k">واجهات الشبكة (LAN / WAN)</div><div class="v ltr" id="cap_ifaces" style="font-size:14px">-</div></div>
+      <div class="stat" style="margin:0"><div class="k">تجاوز تسريع الهاردوير (Offload)</div><div class="v ltr" id="cap_offload" style="font-size:14px">-</div></div>
+      <div class="stat" style="margin:0"><div class="k">محرك تحديد السرعة (QoS Mode)</div><div class="v ltr" id="cap_qos" style="font-size:14px">-</div></div>
+    </div>
+    <div id="cap_modules" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:4px"></div>
+    <div id="cap_warnings" class="hint" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:#78350f33;border:1px solid #f59e0b55;color:#fde68a"></div>
+  </div>
+
   <div class="sec-box">
     <h3 style="margin:0 0 6px;color:#fbbf24">🔄 إعادة تشغيل الراوترين (Smart Reboot Control)</h3>
     <div class="hint" style="margin-bottom:10px">

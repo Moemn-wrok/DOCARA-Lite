@@ -397,6 +397,7 @@ func (p *Portal) ensureDefaultRoute() {
 		if w := parseProcNetRouteDefault(string(raw)); w != "" {
 			p.mu.Lock()
 			p.wanIface = w
+			p.caps.WANIface = w
 			p.mu.Unlock()
 			return
 		}
@@ -406,6 +407,7 @@ func (p *Portal) ensureDefaultRoute() {
 		if w := p.detectWANIface(); w != "" {
 			p.mu.Lock()
 			p.wanIface = w
+			p.caps.WANIface = w
 			p.mu.Unlock()
 		}
 		return
@@ -418,12 +420,14 @@ func (p *Portal) ensureDefaultRoute() {
 		if strings.HasPrefix(line, "ppp") {
 			fields := strings.Fields(line)
 			if len(fields) > 0 {
-				_, _ = runCmd("route", "add", "default", "dev", fields[0])
+				ifn := strings.TrimSuffix(fields[0], ":")
+				_, _ = runCmd("route", "add", "default", "dev", ifn)
 				p.mu.Lock()
-				p.wanIface = fields[0]
-				p.logEventLocked("vf", "firewall", "warn", "استعادة المسار الافتراضي للإنترنت (Default Route)", "Interface: "+fields[0])
+				p.wanIface = ifn
+				p.caps.WANIface = ifn
+				p.logEventLocked("vf", "firewall", "warn", "استعادة المسار الافتراضي للإنترنت (Default Route)", "Interface: "+ifn)
 				p.mu.Unlock()
-				log.Printf("Watchdog restored default route via %s", fields[0])
+				log.Printf("Watchdog restored default route via %s", ifn)
 				return
 			}
 		}
@@ -1248,8 +1252,11 @@ func (p *Portal) syncUserPolicyLocked(uname string, upMap, dnMap map[string]uint
 			p.endSessionLocked(s.IP, "traffic limit reached", true, nil, nil)
 			continue
 		}
+		needKillTCP := s.VPNLock != ucfg.VPNLock || s.SpeedShaped != wantShaped || !p.caps.IPTRedirectOK
 		p.enqueueFWRevokeLocked(s.IP, s.MAC, false)
-		p.killClientConnsLocked(s.IP)
+		if needKillTCP {
+			p.killClientConnsLocked(s.IP)
+		}
 		s.VPNLock = ucfg.VPNLock
 		s.SpeedShaped = wantShaped
 		s.LastIPTUp = 0
@@ -1469,6 +1476,7 @@ func (p *Portal) sampleWANAndCPU(elapsed float64) {
 		if wan != "" {
 			p.mu.Lock()
 			p.wanIface = wan
+			p.caps.WANIface = wan // sample-wan-sync
 			p.mu.Unlock()
 		}
 	}

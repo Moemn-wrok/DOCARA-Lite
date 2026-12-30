@@ -1431,16 +1431,25 @@ async function loadRouterStatus(target, silent){
       var tempCls = !hw.temp_valid ? 'pill-off' : (hw.temp_c >= 85 ? 'pill-err' : (hw.temp_c >= 70 ? 'pill-warn' : 'pill-on'));
       var tempState = !hw.temp_valid ? 'غير متاح' : (hw.temp_c >= 85 ? 'مرتفعة — راقب التهوية' : (hw.temp_c >= 70 ? 'دافئة' : 'طبيعية وممتازة'));
       var tempLim = (hw.temp_warn_c && hw.temp_crit_c) ? ('حدود الحماية: تحذير ' + hw.temp_warn_c + '°C / حرج ' + hw.temp_crit_c + '°C') : 'حساس حراري داخلي مدمج في الشريحة';
+      var coreHtml = (hw.cpu_per_core && hw.cpu_per_core.length)
+        ? ('<br>توزيع الأنوية: <span class="bidi">' + hw.cpu_per_core.map(function(v, idx){ return 'CPU' + idx + ': ' + v + '%'; }).join(' • ') + '</span>')
+        : '';
+      var wfTempParts = [];
+      if(hw.wifi_temp_2g) wfTempParts.push('2.4G: ' + hw.wifi_temp_2g + '°C');
+      if(hw.wifi_temp_5g) wfTempParts.push('5G: ' + hw.wifi_temp_5g + '°C');
+      var wfTempHtml = wfTempParts.length ? ('<br>شرائح الواي فاي: <span class="bidi">' + wfTempParts.join(' • ') + '</span>') : '';
+      var bootLabel = hw.boot_reason === 'power_down' ? 'انقطاع كهرباء (Power Down)' : (hw.boot_reason === 'reset' ? 'إعادة تشغيل (Reset)' : (hw.boot_reason || 'غير متاح'));
+      var bootPillCls = hw.boot_reason === 'power_down' ? 'pill-warn' : (hw.boot_reason === 'reset' ? 'pill-on' : 'pill-off');
       var pwrNote = target === 'we'
-        ? 'بوردة ZX279128S لا تحتوي على شريحة قياس وات/تيار (PMIC) في النواة — يمكنك متابعة جهد وحرارة وحدة الفايبر من تبويب PON.'
-        : 'بوردة ZX279128S لا تحتوي على شريحة قياس وات/تيار (PMIC) في النواة — يتم عرض القراءات الحقيقية الموثّقة فقط دون تخمين.';
+        ? 'لا يوجد حساس وات (PMIC) على ZX279128S — يمكنك متابعة جهد وحرارة وحدة الفايبر من تبويب PON.'
+        : 'لا يوجد حساس وات (PMIC) على ZX279128S — يتم عرض القراءات الحقيقية الموثّقة فقط.';
       hwEl.style.display = 'grid';
       hwEl.innerHTML =
         '<div class="hw-card">' +
           '<div class="hk">🧠 المعالج والأنوية والتردد (CPU)</div>' +
           '<div class="hv ltr">' + escHtml(hw.soc || 'ZTE SoC') + ' • ' + cpuPct + '%</div>' +
           '<div class="hw-bar"><i class="' + cpuBarCls + '" style="width:' + Math.min(100, Math.max(3, cpuPct)) + '%"></i></div>' +
-          '<div class="hs">المعمارية: <span class="bidi">' + escHtml(hw.cpu_arch || hw.cpu_model || '-') + '</span><br>الأنوية: <b>' + (hw.cpu_cores || 1) + ' نواة</b> • التردد: <span class="bidi">' + escHtml(freqStr) + '</span>' + (hw.cpu_bogomips ? ('<br>قوة الحساب: <span class="bidi">' + hw.cpu_bogomips + ' BogoMIPS</span> لكل نواة') : '') + '</div>' +
+          '<div class="hs">المعمارية: <span class="bidi">' + escHtml(hw.cpu_arch || hw.cpu_model || '-') + '</span><br>الأنوية: <b>' + (hw.cpu_cores || 1) + ' نواة</b> • التردد: <span class="bidi">' + escHtml(freqStr) + '</span>' + coreHtml + (hw.cpu_bogomips ? ('<br>قوة الحساب: <span class="bidi">' + hw.cpu_bogomips + ' BogoMIPS</span> لكل نواة') : '') + '</div>' +
         '</div>' +
         '<div class="hw-card">' +
           '<div class="hk">💾 تفصيل الذاكرة العشوائية (RAM)</div>' +
@@ -1449,18 +1458,19 @@ async function loadRouterStatus(target, silent){
           '<div class="hs">المستخدم فعلياً: <b>' + (hw.ram_used_mb || 0) + ' MB (' + ramPct + '%)</b><br>المتاح الحر (<span class="bidi">MemAvailable</span>): <b style="color:#4ade80">' + (hw.ram_avail_mb || d.free_ram_mb || 0) + ' MB</b> من إجمالي <b>' + (hw.ram_total_mb || 0) + ' MB</b>.</div>' +
         '</div>' +
         '<div class="hw-card">' +
-          '<div class="hk">🌡️ درجة حرارة الشريحة الحية (SoC Temp)</div>' +
+          '<div class="hk">🌡️ درجة حرارة الشريحة والواي فاي</div>' +
           '<div class="hv ltr">' + (hw.temp_valid ? (hw.temp_c + '°C ') : '- ') + '<span class="' + tempCls + '">' + tempState + '</span></div>' +
-          '<div class="hs">المصدر: <span class="bidi">' + escHtml(hw.temp_source || '/proc/tempsensor') + '</span><br>' + escHtml(tempLim) + '</div>' +
+          '<div class="hs">المصدر: <span class="bidi">' + escHtml(hw.temp_source || '/proc/tempsensor') + '</span>' + wfTempHtml + '<br>' + escHtml(tempLim) + '</div>' +
         '</div>' +
         '<div class="hw-card">' +
-          '<div class="hk">⚡ مستشعر الطاقة (Wattage)</div>' +
-          '<div class="hv"><span class="pill-off">غير مدعوم هاردويرياً</span></div>' +
+          '<div class="hk">🔌 سبب آخر إقلاع (BootRecord)</div>' +
+          '<div class="hv"><span class="' + bootPillCls + '">' + escHtml(bootLabel) + '</span></div>' +
           '<div class="hs">' + escHtml(pwrNote) + '</div>' +
         '</div>';
-    } else if(hwEl) {
-      hwEl.style.display = 'none';
-    }
+} else if(hwEl) {
+hwEl.style.display = 'none';
+}
+renderRouterServicesPanel(d.services || null);
 
     // 1) LAN Ports with 3-State Hardware Colors (Green=Connected, Red=Unplugged, Black=PHY Disabled) + Rear Strip
     var ports = d.ports || [];
@@ -1666,7 +1676,9 @@ async function loadRouterStatus(target, silent){
         var pp = d.pppoe;
         wh += '<div class="opt-card">' +
           '<div class="opt-hdr"><h4>إعدادات اتصال الإنترنت (PPPoE • ' + escHtml(pp.name || pp.view_name) + ')</h4>' +
-          '<button class="b-green" onclick="applyPPPoE(' + pp.row + ')">تطبيق وتأكيد PPPoE</button></div>' +
+'<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+'<button class="b-blue" onclick="livePPPReconnect(\'DEV.PPP.IF1\')">🔄 إعادة ربط PPPoE حي</button>' +
+'<button class="b-green" onclick="applyPPPoE(' + pp.row + ')">تطبيق وتأكيد PPPoE</button></div></div>' +
           '<div class="form-grid">' +
             '<div><label>اسم مستخدم الخط (PPPoE Username)</label><input id="pp_u" value="' + escHtml(pp.username) + '" style="direction:ltr">' +
             '<span class="set-desc">اسم مستخدم خط الإنترنت المقدم من الشركة.</span></div>' +
@@ -2949,6 +2961,55 @@ async function smartReboot(target){
       }
     }catch(e){} finally { rbPollInFlight = false; }
   }, 2500);
+}
+function renderRouterServicesPanel(svcs){
+  var el = document.getElementById('r_services_panel');
+  if(!el) return;
+  if(!svcs || !Object.keys(svcs).length){ el.style.display = 'none'; el.innerHTML = ''; return; }
+  var defs = [
+    {k:'ftp',           lbl:'خادم FTP (vsftpd)',      desc:'نقل الملفات عبر الشبكة المحلية'},
+    {k:'ftp_anon',      lbl:'دخول FTP مجهول',         desc:'يُنصح بإيقافه لأمان الشبكة'},
+    {k:'upnp',          lbl:'خدمة UPnP IGD',          desc:'فتح البورتات تلقائياً للألعاب والتطبيقات'},
+    {k:'dms',           lbl:'خادم الوسائط DMS/DLNA',  desc:'مشاركة الوسائط على الشبكة المحلية'},
+    {k:'samba',         lbl:'مشاركة الملفات Samba',   desc:'مشاركة ملفات الفلاشة عبر SMB'},
+    {k:'nat_fullcone',  lbl:'FullCone NAT (ألعاب)',   desc:'تسهيل اتصال الألعاب والـ P2P (NAT Type 1/2)'},
+    {k:'anti_arp_mitm', lbl:'حماية Anti-ARP-MITM',    desc:'منع هجمات انتحال الـ ARP على الشبكة'},
+    {k:'anti_dos',      lbl:'حماية Anti-DoS',         desc:'الحماية من هجمات إغراق الحزم'}
+  ];
+  var cards = '';
+  defs.forEach(function(it){
+    if(typeof svcs[it.k] !== 'boolean') return;
+    var on = svcs[it.k];
+    var pill = on ? '<span class="pill-on">مفعّل (ON)</span>' : '<span class="pill-off">متوقف (OFF)</span>';
+    var btnCls = on ? 'b-red' : 'b-green';
+    var btnTxt = on ? 'إيقاف' : 'تفعيل';
+    cards += '<div class="hw-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px">' +
+      '<div><div class="hk">' + escHtml(it.lbl) + '</div><div class="hv">' + pill + '</div><div class="hs">' + escHtml(it.desc) + '</div></div>' +
+      '<button type="button" class="' + btnCls + '" style="width:100%" onclick="toggleRouterService(\'' + it.k + '\',' + (!on) + ',\'' + escJs(it.lbl) + '\')">' + btnTxt + '</button>' +
+    '</div>';
+  });
+  if(!cards){ el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = 'block';
+  el.innerHTML = '<div class="opt-card"><div class="opt-hdr"><h4>🛡️ الخدمات والأمان (متزامن مع صفحة الويب الرسمية)</h4></div><div class="hw-grid">' + cards + '</div></div>';
+}
+async function toggleRouterService(svc, enable, label){
+  var act = enable ? 'تفعيل' : 'إيقاف';
+  if(!confirm(act + ' «' + label + '» على راوتر ' + (curRouter === 'we' ? 'WE' : 'فودافون') + ' وحفظه في قاعدة البيانات؟')) return;
+  toast('جارٍ ' + act + ' ' + label + '...', false);
+  var res = await apiPost('/admin/api/router/apply', {target:curRouter, action:'service_toggle', service:svc, enable:!!enable, save:true}, {skipOverview:true});
+  if(res && res.ok){
+    toast((res.verified ? '✅ تم التطبيق والتحقق العكسي بنجاح: ' : '⚠️ تم الحفظ (قد يتطلب إعادة تشغيل): ') + label, false);
+    loadRouterStatus(curRouter);
+  }
+}
+async function livePPPReconnect(ifId){
+  if(!confirm('إعادة ربط اتصال PPPoE الحي (' + ifId + ') الآن؟ سينقطع الإنترنت ~10 ثوانٍ فقط.')) return;
+  toast('جارٍ إعادة ربط PPPoE الحي...', false);
+  var res = await apiPost('/admin/api/router/apply', {target:curRouter, action:'ppp_reconnect', ifname:ifId, mode:'reconnect'}, {skipOverview:true});
+  if(res && res.ok){
+    toast('✅ تم إرسال أمر إعادة ربط PPPoE بنجاح', false);
+    setTimeout(function(){ loadRouterStatus(curRouter); }, 3000);
+  }
 }
 function applyPPPoE(row){
   var uVal = document.getElementById('pp_u').value.trim();

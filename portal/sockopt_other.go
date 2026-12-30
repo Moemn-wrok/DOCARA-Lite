@@ -13,3 +13,7 @@ func applyFastTCPDeadPeerOpts(_ *net.TCPConn, _ int) {}
 func raiseNofileLimit(_ uint64) uint64 {
 	return 1024
 }
+
+func unlockCPUAffinity() (before, after string, changed bool) {
+	return "", "", false
+}

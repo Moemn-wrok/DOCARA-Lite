@@ -242,7 +242,7 @@ type Portal struct {
 }
 
 const (
-	appVersion    = "v7.6.0-public"
+	appVersion    = "v7.7.0-public"
 	mbBytes       = 1000 * 1000
 	gbBytes       = 1000 * 1000 * 1000
 	soOriginalDst = 80
@@ -686,6 +686,9 @@ func main() {
 	}
 
 	softFD := raiseNofileLimit(4096)
+	if beforeCPU, afterCPU, unlocked := unlockCPUAffinity(); unlocked {
+		log.Printf("CPU affinity unlocked: %s -> %s (PID %d)", beforeCPU, afterCPU, os.Getpid())
+	}
 	effectiveMaxTotalTunnels = computeEffectiveMaxTunnels(softFD)
 	log.Printf("FD limit guard: RLIMIT_NOFILE soft=%d -> effectiveMaxTotalTunnels=%d (cap=%d)",
 		softFD, effectiveMaxTotalTunnels, maxTotalTunnels)

@@ -203,11 +203,12 @@ func buildOffloadPlan(paths map[string]bool, bins map[string]bool) ([]offloadSte
 	if paths["/proc/zte/sys/ffe/cmd"] {
 		addHandler("zte_ffe")
 		for _, c := range []string{
-			"npu 0", "ipv4_tcp 0", "ipv4_udp 0", "ipv4_mc 0",
-			"ipv4_raw 0", "ipv6_tcp 0", "ipv6_udp 0", "local 0",
+			"ffe 0", "npu 0", "ipv4_tcp 0", "ipv4_udp 0", "ipv4_mc 0",
+			"ipv4_raw 0", "ipv6_tcp 0", "ipv6_udp 0", "ipv6_mc 0", "ipv6_raw 0", "local 0",
 		} {
 			steps = append(steps, offloadStep{Handler: "zte_ffe", Kind: "write", Path: "/proc/zte/sys/ffe/cmd", Content: c + "\n"})
 		}
+		steps = append(steps, offloadStep{Handler: "zte_ffe", Kind: "write", Path: "/proc/zte/sys/ffe/cmd", Content: "del all\n", BootOnly: true})
 	}
 
 	// 2. Broadcom Flow Cache & Runner/Archer (ZTE H188A Broadcom, H288A, etc.)

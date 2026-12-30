@@ -1361,6 +1361,13 @@ func (p *Portal) collectLocalVFStatus() map[string]interface{} {
 		}
 	}
 
+	if svcRaw, err := runCmdTimeout(6*time.Second, "/bin/sh", "-c",
+		`for t in FTPServerCfg UPnPCfg DMSCfg SambaCfg NatMode AntiArpMitm FWLevel; do echo "@@SVC:$t@@"; sendcmd 1 DB p $t; done`); err == nil || svcRaw != "" {
+		if svcs := parseServicesSection(svcRaw); len(svcs) > 0 {
+			res["services"] = svcs
+		}
+	}
+
 	peerIf := ""
 	if weIP := p.vaultHostIP(); weIP != "" {
 		peerIf = detectLocalPeerIfaceOn(weIP, lanIface)

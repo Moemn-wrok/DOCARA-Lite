@@ -194,6 +194,7 @@ type RouterStatusPayload struct {
 	Tables            []string          `json:"tables"`
 	HW                *HardwareMetrics  `json:"hw,omitempty"`
 	Interfaces        []InterfaceInfo   `json:"interfaces,omitempty"`
+	Services          map[string]bool   `json:"services,omitempty"`
 }
 
 type RouterController struct {
@@ -1257,6 +1258,12 @@ echo "@@SEC:DSL@@"; sendcmd 1 DB p DSLLine
 echo "@@SEC:CPUINFO@@"; cat /proc/cpuinfo
 echo "@@SEC:CPUSTAT@@"; awk 'NR==1' /proc/stat
 echo "@@SEC:TEMP@@"; if [ -r /proc/tempsensor ]; then echo "SRC=/proc/tempsensor"; cat /proc/tempsensor; elif [ -r /sys/class/thermal/thermal_zone0/temp ]; then echo "SRC=/sys/class/thermal/thermal_zone0/temp"; cat /sys/class/thermal/thermal_zone0/temp; elif [ -r /proc/dmu/temperature ]; then echo "SRC=/proc/dmu/temperature"; cat /proc/dmu/temperature; fi
+echo "@@SEC:CPUFREQ@@"; [ -r /proc/cpufreq ] && cat /proc/cpufreq
+echo "@@SEC:CPUUSAGE@@"; [ -r /proc/cpuusage ] && cat /proc/cpuusage
+echo "@@SEC:BOOTREC@@"; [ -r /proc/zte/bbx/BootRecord ] && cat /proc/zte/bbx/BootRecord
+echo "@@SEC:WFTEMP2G@@"; [ -d /sys/class/net/wlan0 ] && [ -x /sbin/iwpriv ] && /sbin/iwpriv wlan0 stat
+echo "@@SEC:WFTEMP5G@@"; if [ -d /sys/class/net/wlan5g0 ] && [ -x /sbin/iwpriv ]; then /sbin/iwpriv wlan5g0 stat; elif [ -d /sys/class/net/wlan5 ] && [ -x /sbin/iwpriv ]; then /sbin/iwpriv wlan5 stat; fi
+echo "@@SEC:SERVICES@@"; for t in FTPServerCfg UPnPCfg DMSCfg SambaCfg NatMode AntiArpMitm FWLevel; do echo "@@SVC:$t@@"; sendcmd 1 DB p $t; done
 echo "@@SEC:SWST@@"; for i in 0 1 2 3; do echo "PORT=$i"; sendcmd 1 switch_mgr getPortStatus $i; done
 echo "@@SEC:NETDEV@@"; cat /proc/net/dev
 echo "@@SEC:IFMETA@@"; E=/tmp/doc_if.err; [ -w /dev/null ] && E=/dev/null; for d in /sys/class/net/*; do n=${d##*/}; echo "$n|$(cat $d/address 2>$E)|$(cat $d/mtu 2>$E)|$(cat $d/flags 2>$E)|$(cat $d/operstate 2>$E)|$(cat $d/carrier 2>$E)"; done; [ "$E" != "/dev/null" ] && rm -f "$E"
@@ -1330,7 +1337,25 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		}
 		hw.TempSource = tempSrc
 	}
+	if mhz := parseVaultCPUFreqMHz(sec["CPUFREQ"]); mhz > 0 {
+		hw.CPUFreqMHz = mhz
+	}
+	if cores := parseVaultCPUUsage(sec["CPUUSAGE"]); len(cores) > 0 {
+		hw.CPUPerCore = cores
+	}
+	if br := parseVaultBootRecord(sec["BOOTREC"]); br != "" {
+		hw.BootReason = br
+	}
+	if t, ok := parseVaultIwprivStatTemp(sec["WFTEMP2G"]); ok {
+		hw.WiFiTemp2G = t
+	}
+	if t, ok := parseVaultIwprivStatTemp(sec["WFTEMP5G"]); ok {
+		hw.WiFiTemp5G = t
+	}
 	res.HW = hw
+	if svcs := parseVaultServicesSection(sec["SERVICES"]); len(svcs) > 0 {
+		res.Services = svcs
+	}
 	swMap := parseVaultSwitchBlock(sec["SWST"])
 	ifProfiles := rc.getIfaceProfiles(target)
 	ifMetaMAC := make(map[string]string)
@@ -2382,7 +2407,7 @@ type dbUpdateItem struct {
 
 func isCriticalTable(tbl string) bool {
 	switch strings.ToLower(tbl) {
-	case "portbinding", "gponcfg", "vlan", "ethvlan", "mgtserver", "tr069info", "dhcp4sserver", "bridge":
+	case "portbinding", "gponcfg", "vlan", "vlandef", "ethvlan", "omcicfg", "omcipara", "gemport", "tcont", "mgtserver", "tr069info", "dhcp4sserver", "bridge":
 		return true
 	}
 	return false
@@ -2399,6 +2424,8 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 		PortRow     int            `json:"port_row"`
 		IFName      string         `json:"ifname"`
 		Enable      bool           `json:"enable"`
+		Service     string         `json:"service"`
+		Mode        string         `json:"mode"`
 		Updates     []dbUpdateItem `json:"updates"`
 		Save        *bool          `json:"save"`
 		ForceExpert bool           `json:"force_expert"`
@@ -2642,6 +2669,70 @@ func (rc *RouterController) handleApply(w http.ResponseWriter, r *http.Request) 
 			"pending_reboot": pendingReboot,
 			"detail":         detailMsg,
 			"output":         out,
+		})
+
+	case "ppp_reconnect":
+		ifID, ok := validateVaultPPPIfID(req.IFName)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "معرّف واجهة PPP غير صالح"})
+			return
+		}
+		mode := strings.ToLower(strings.TrimSpace(req.Mode))
+		if mode == "" {
+			mode = "reconnect"
+		}
+		var cmd string
+		switch mode {
+		case "disconnect":
+			cmd = fmt.Sprintf("sendcmd 1 ppp_mgr event disconnect %s 0", ifID)
+		case "connect":
+			cmd = fmt.Sprintf("sendcmd 1 ppp_mgr event connect %s 0", ifID)
+		case "reconnect":
+			cmd = fmt.Sprintf("sendcmd 1 ppp_mgr event disconnect %s 0; sleep 2; sendcmd 1 ppp_mgr event connect %s 0", ifID, ifID)
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "وضع PPP غير معروف"})
+			return
+		}
+		out, err := rc.execTarget(target, cmd, 15*time.Second)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error(), "output": out})
+			return
+		}
+		log.Printf("Router %s ppp_reconnect (%s, mode=%s) ok", target, ifID, mode)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "if_id": ifID, "mode": mode, "output": out})
+
+	case "service_toggle":
+		tbl, key, val, ok := resolveVaultServiceToggle(req.Service, req.Enable)
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "خدمة غير مدعومة"})
+			return
+		}
+		cmd := fmt.Sprintf("sendcmd 1 DB set %s 0 %s %s", tbl, key, val)
+		if doSave {
+			cmd += " && sendcmd 1 DB save"
+		}
+		cmd += fmt.Sprintf(" && sendcmd 1 DB p %s", tbl)
+		out, err := rc.execTarget(target, cmd, 15*time.Second)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]interface{}{"ok": false, "error": err.Error(), "output": out})
+			return
+		}
+		verified := false
+		for _, row := range parseSendcmdXML(out) {
+			if row.No == 0 && row.Fields[key] == val {
+				verified = true
+				break
+			}
+		}
+		log.Printf("Router %s service_toggle %s (%s.%s=%s, save=%v, verified=%v)", target, req.Service, tbl, key, val, doSave, verified)
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":       true,
+			"service":  req.Service,
+			"table":    tbl,
+			"key":      key,
+			"val":      val,
+			"verified": verified,
+			"output":   out,
 		})
 
 	default:

@@ -8,7 +8,10 @@ package main
 
 import (
 	"net"
+	"os"
+	"strings"
 	"syscall"
+	"unsafe"
 )
 
 const (
@@ -60,4 +63,37 @@ func raiseNofileLimit(target uint64) uint64 {
 		}
 	}
 	return rlim.Cur
+}
+
+// readSelfCPUAllowedList returns the Cpus_allowed_list value from /proc/self/status.
+func readSelfCPUAllowedList() string {
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, "Cpus_allowed_list:") {
+			return strings.TrimSpace(strings.TrimPrefix(line, "Cpus_allowed_list:"))
+		}
+	}
+	return ""
+}
+
+// unlockCPUAffinity performs a best-effort sched_setaffinity(0, ...) to allow the
+// portal to run across all online CPU cores (e.g. freeing CPU1 on ZTE H1601P V9 where
+// uid=500 inherits a CPU0-only mask while Wi-Fi/NET_RX interrupts saturate CPU0).
+func unlockCPUAffinity() (before, after string, changed bool) {
+	before = readSelfCPUAllowedList()
+	var mask uintptr = 0xFF
+	_, _, errno := syscall.Syscall(
+		syscall.SYS_SCHED_SETAFFINITY,
+		0,
+		unsafe.Sizeof(mask),
+		uintptr(unsafe.Pointer(&mask)),
+	)
+	after = readSelfCPUAllowedList()
+	if errno == 0 && after != "" && after != before {
+		return before, after, true
+	}
+	return before, after, false
 }

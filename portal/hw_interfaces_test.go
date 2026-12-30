@@ -93,3 +93,65 @@ func TestHW_SequentialPortMACsVFAndWE(t *testing.T) {
 		t.Fatalf("WE sequential MAC plan mismatch: %+v", wePlan)
 	}
 }
+
+func TestHW_DeepTelemetryParsers(t *testing.T) {
+	cores := parseProcCPUUsage("[0]Usage: 3.52%\n[1]Usage: 0.1%\n")
+	if len(cores) != 2 || cores[0] != 4 || cores[1] != 0 {
+		t.Fatalf("unexpected cpuusage: %v", cores)
+	}
+	if r := parseBootRecord("Mode:2(1:power down 2:reset)\n"); r != "reset" {
+		t.Fatalf("expected reset, got %q", r)
+	}
+	if r := parseBootRecord("Mode:1(1:power down 2:reset)\n"); r != "power_down" {
+		t.Fatalf("expected power_down, got %q", r)
+	}
+	if tc, ok := parseIwprivStatTemp("wlan0 stat:\nCurrentTemperature              = 48\nTxPower = 100\n"); !ok || tc != 48 {
+		t.Fatalf("expected 48/true, got %d/%v", tc, ok)
+	}
+	if mhz := parseProcCPUFreqMHz("cpu_freq    :    1000\n\n\n"); mhz != 1000 {
+		t.Fatalf("expected 1000 MHz, got %d", mhz)
+	}
+}
+
+func TestHW_NormalizeKickMAC(t *testing.T) {
+	if m, ok := normalizeKickMAC("  AA:BB:CC:DD:EE:FF "); !ok || m != "aa:bb:cc:dd:ee:ff" {
+		t.Fatalf("expected aa:bb:cc:dd:ee:ff/true, got %q/%v", m, ok)
+	}
+	if _, ok := normalizeKickMAC("AA:BB:CC;rm -rf /"); ok {
+		t.Fatalf("expected invalid MAC with shell chars to be rejected")
+	}
+	if _, ok := normalizeKickMAC(""); ok {
+		t.Fatalf("expected empty MAC to be rejected")
+	}
+}
+
+func TestHW_PPPOEAndServiceToggle(t *testing.T) {
+	if id, ok := validatePPPIfID(""); !ok || id != "DEV.PPP.IF1" {
+		t.Fatalf("expected default DEV.PPP.IF1, got %q/%v", id, ok)
+	}
+	if _, ok := validatePPPIfID("DEV.PPP.IF1;reboot"); ok {
+		t.Fatalf("expected injection PPP IF_ID to be rejected")
+	}
+	tbl, key, val, ok := resolveServiceToggle("nat_fullcone", true)
+	if !ok || tbl != "NatMode" || key != "Mode" || val != "2" {
+		t.Fatalf("unexpected nat_fullcone true: %s.%s=%s ok=%v", tbl, key, val, ok)
+	}
+	tbl, key, val, ok = resolveServiceToggle("ftp_anon", false)
+	if !ok || tbl != "FTPServerCfg" || key != "FtpAnon" || val != "0" {
+		t.Fatalf("unexpected ftp_anon false: %s.%s=%s ok=%v", tbl, key, val, ok)
+	}
+	if _, _, _, ok := resolveServiceToggle("gponcfg", false); ok {
+		t.Fatalf("expected non-whitelisted service to be rejected")
+	}
+}
+
+func TestHW_ParseServicesSection(t *testing.T) {
+	sample := "@@SVC:FTPServerCfg@@\n<DM name=\"FtpEnable\" val=\"1\"/>\n<DM name=\"FtpAnon\" val=\"0\"/>\n@@SVC:NatMode@@\n<DM name=\"Mode\" val=\"2\"/>\n@@SVC:SambaCfg@@\nError\n"
+	svcs := parseServicesSection(sample)
+	if !svcs["ftp"] || svcs["ftp_anon"] || !svcs["nat_fullcone"] {
+		t.Fatalf("unexpected parsed services: %+v", svcs)
+	}
+	if _, exists := svcs["samba"]; exists {
+		t.Fatalf("expected missing/error table samba to be omitted, got %+v", svcs)
+	}
+}

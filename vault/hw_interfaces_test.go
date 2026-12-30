@@ -54,3 +54,46 @@ func TestVaultHW_GenericThermalFallbacks(t *testing.T) {
 		}
 	}
 }
+
+func TestVaultHW_DeepTelemetryParsers(t *testing.T) {
+	cores := parseVaultCPUUsage("[0]Usage: 3.52%\n[1]Usage: 2.19%\n")
+	if len(cores) != 2 || cores[0] != 4 || cores[1] != 2 {
+		t.Fatalf("unexpected vault cpuusage: %v", cores)
+	}
+	if r := parseVaultBootRecord("Mode:2(1:power down 2:reset)\n"); r != "reset" {
+		t.Fatalf("expected reset, got %q", r)
+	}
+	if tc, ok := parseVaultIwprivStatTemp("wlan5 stat:\nCurrentTemperature              = 56\n"); !ok || tc != 56 {
+		t.Fatalf("expected 56/true, got %d/%v", tc, ok)
+	}
+	if mhz := parseVaultCPUFreqMHz("cpu_freq    :    1000\n\n"); mhz != 1000 {
+		t.Fatalf("expected 1000 MHz, got %d", mhz)
+	}
+}
+
+func TestVaultHW_PPPOEAndServiceToggle(t *testing.T) {
+	if id, ok := validateVaultPPPIfID("DEV.PPP.IF2"); !ok || id != "DEV.PPP.IF2" {
+		t.Fatalf("expected DEV.PPP.IF2, got %q/%v", id, ok)
+	}
+	if _, ok := validateVaultPPPIfID("DEV.PPP.IF1 && id"); ok {
+		t.Fatalf("expected injection PPP IF_ID to be rejected")
+	}
+	tbl, key, val, ok := resolveVaultServiceToggle("ftp", false)
+	if !ok || tbl != "FTPServerCfg" || key != "FtpEnable" || val != "0" {
+		t.Fatalf("unexpected ftp false: %s.%s=%s ok=%v", tbl, key, val, ok)
+	}
+	if _, _, _, ok := resolveVaultServiceToggle("omcicfg", false); ok {
+		t.Fatalf("expected non-whitelisted service to be rejected")
+	}
+}
+
+func TestVaultHW_ParseServicesSection(t *testing.T) {
+	sample := "@@SVC:FTPServerCfg@@\n<DM name=\"FtpEnable\" val=\"0\"/>\n<DM name=\"FtpAnon\" val=\"1\"/>\n@@SVC:UPnPCfg@@\n<DM name=\"EnableUPnPIGD\" val=\"1\"/>\n"
+	svcs := parseVaultServicesSection(sample)
+	if svcs["ftp"] || !svcs["ftp_anon"] || !svcs["upnp"] {
+		t.Fatalf("unexpected vault parsed services: %+v", svcs)
+	}
+	if _, exists := svcs["nat_fullcone"]; exists {
+		t.Fatalf("expected absent nat_fullcone to be omitted, got %+v", svcs)
+	}
+}

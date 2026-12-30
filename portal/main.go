@@ -242,7 +242,7 @@ type Portal struct {
 }
 
 const (
-	appVersion    = "v7.7.0-public"
+	appVersion    = "v7.7.1-public"
 	mbBytes       = 1000 * 1000
 	gbBytes       = 1000 * 1000 * 1000
 	soOriginalDst = 80
@@ -338,8 +338,8 @@ func (p *Portal) isBlockedMACLocked(mac string) bool {
 	return containsMACInList(p.cfg.BlockedMACs, mac)
 }
 
-func isPSUser(uname string, ucfg UserConfig) bool {
-	return ucfg.VPNLock || strings.HasSuffix(uname, "2")
+func isPSUser(_ string, ucfg UserConfig) bool {
+	return ucfg.VPNLock
 }
 
 func formatKeepaliveLabel(sec int) string {
@@ -686,8 +686,11 @@ func main() {
 	}
 
 	softFD := raiseNofileLimit(4096)
-	if beforeCPU, afterCPU, unlocked := unlockCPUAffinity(); unlocked {
-		log.Printf("CPU affinity unlocked: %s -> %s (PID %d)", beforeCPU, afterCPU, os.Getpid())
+	if beforeCPU, afterCPU, prevProcs, newProcs, unlocked := unlockCPUAffinity(); unlocked {
+		log.Printf("CPU affinity unlocked: %s -> %s | GOMAXPROCS: %d -> %d (PID %d)", beforeCPU, afterCPU, prevProcs, newProcs, os.Getpid())
+	}
+	if balanced := balancePCIeIRQs(); len(balanced) > 0 {
+		log.Printf("PCIe IRQ balanced across cores: %s", strings.Join(balanced, ", "))
 	}
 	effectiveMaxTotalTunnels = computeEffectiveMaxTunnels(softFD)
 	log.Printf("FD limit guard: RLIMIT_NOFILE soft=%d -> effectiveMaxTotalTunnels=%d (cap=%d)",
@@ -1405,7 +1408,7 @@ func (p *Portal) importMikrotikLocked(mp *mtParsed, upMap, dnMap map[string]uint
 				Password:    uname + "123",
 				QuotaGB:     quotaGB,
 				SharedUsers: 5,
-				VPNLock:     strings.HasSuffix(uname, "2"),
+				VPNLock:     false,
 			}
 			p.getUserMarkLocked(uname)
 			addedNew++

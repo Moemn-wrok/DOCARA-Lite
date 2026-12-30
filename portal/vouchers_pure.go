@@ -456,12 +456,9 @@ func trimEventEntriesCompact(events []EventEntry, maxLen int) []EventEntry {
 }
 
 // isAccountPS determines whether an account uses PlayStation/VPN mode.
-// Vouchers NEVER trigger the legacy trailing-"2" suffix heuristic; they use VPN mode ONLY when VPNLock is explicitly enabled.
-func isAccountPS(uname string, ucfg UserConfig, isVoucher bool) bool {
-	if isVoucher {
-		return ucfg.VPNLock
-	}
-	return ucfg.VPNLock || strings.HasSuffix(uname, "2")
+// Both regular users and vouchers use PlayStation/VPN mode ONLY when VPNLock is explicitly enabled.
+func isAccountPS(_ string, ucfg UserConfig, _ bool) bool {
+	return ucfg.VPNLock
 }
 
 func containsMACInList(list []string, mac string) bool {

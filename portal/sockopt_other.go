@@ -14,6 +14,10 @@ func raiseNofileLimit(_ uint64) uint64 {
 	return 1024
 }
 
-func unlockCPUAffinity() (before, after string, changed bool) {
-	return "", "", false
+func unlockCPUAffinity() (before, after string, prevProcs, newProcs int, changed bool) {
+	return "", "", 0, 0, false
+}
+
+func balancePCIeIRQs() []string {
+	return nil
 }

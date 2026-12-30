@@ -936,31 +936,6 @@ func formatUptimeSecStr(uptimeRaw string) string {
 	return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 }
 
-func splitSections(raw string) map[string]string {
-	res := make(map[string]string)
-	var curKey string
-	var curBuf strings.Builder
-	for _, ln := range strings.Split(raw, "\n") {
-		t := strings.TrimSpace(ln)
-		if strings.HasPrefix(t, "@@SEC:") && strings.HasSuffix(t, "@@") {
-			if curKey != "" {
-				res[curKey] = curBuf.String()
-			}
-			curKey = strings.TrimSuffix(strings.TrimPrefix(t, "@@SEC:"), "@@")
-			curBuf.Reset()
-			continue
-		}
-		if curKey != "" {
-			curBuf.WriteString(ln)
-			curBuf.WriteByte('\n')
-		}
-	}
-	if curKey != "" {
-		res[curKey] = curBuf.String()
-	}
-	return res
-}
-
 func parsePortSpeedMap(raw string) map[string][2]uint64 {
 	res := make(map[string][2]uint64)
 	for _, ln := range strings.Split(raw, "\n") {
@@ -1258,9 +1233,9 @@ echo "@@SEC:DSL@@"; sendcmd 1 DB p DSLLine
 echo "@@SEC:CPUINFO@@"; cat /proc/cpuinfo
 echo "@@SEC:CPUSTAT@@"; awk 'NR==1' /proc/stat
 echo "@@SEC:TEMP@@"; if [ -r /proc/tempsensor ]; then echo "SRC=/proc/tempsensor"; cat /proc/tempsensor; elif [ -r /sys/class/thermal/thermal_zone0/temp ]; then echo "SRC=/sys/class/thermal/thermal_zone0/temp"; cat /sys/class/thermal/thermal_zone0/temp; elif [ -r /proc/dmu/temperature ]; then echo "SRC=/proc/dmu/temperature"; cat /proc/dmu/temperature; fi
-echo "@@SEC:CPUFREQ@@"; [ -r /proc/cpufreq ] && cat /proc/cpufreq
-echo "@@SEC:CPUUSAGE@@"; [ -r /proc/cpuusage ] && cat /proc/cpuusage
-echo "@@SEC:BOOTREC@@"; [ -r /proc/zte/bbx/BootRecord ] && cat /proc/zte/bbx/BootRecord
+echo "@@SEC:CPUFREQ@@"; [ -r /proc/cpufreq ] && awk 'NR==1{print; exit}' /proc/cpufreq; echo ""
+echo "@@SEC:CPUUSAGE@@"; [ -r /proc/cpuusage ] && cat /proc/cpuusage; echo ""
+echo "@@SEC:BOOTREC@@"; [ -r /proc/zte/bbx/BootRecord ] && cat /proc/zte/bbx/BootRecord; echo ""
 echo "@@SEC:WFTEMP2G@@"; [ -d /sys/class/net/wlan0 ] && [ -x /sbin/iwpriv ] && /sbin/iwpriv wlan0 stat
 echo "@@SEC:WFTEMP5G@@"; if [ -d /sys/class/net/wlan5g0 ] && [ -x /sbin/iwpriv ]; then /sbin/iwpriv wlan5g0 stat; elif [ -d /sys/class/net/wlan5 ] && [ -x /sbin/iwpriv ]; then /sbin/iwpriv wlan5 stat; fi
 echo "@@SEC:SERVICES@@"; for t in FTPServerCfg UPnPCfg DMSCfg SambaCfg NatMode AntiArpMitm FWLevel; do echo "@@SVC:$t@@"; sendcmd 1 DB p $t; done

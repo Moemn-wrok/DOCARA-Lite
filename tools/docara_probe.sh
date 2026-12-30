@@ -23,7 +23,7 @@ find_bin() {
 }
 
 echo "========================================================"
-echo "   DOCARA-Lite Router Compatibility Probe (v7.5.0-public) "
+echo "   DOCARA-Lite Router Compatibility Probe (v7.6.0-public) "
 echo "========================================================"
 
 # 1. Architecture & Kernel (with /proc fallbacks for minimal BusyBox like F670L)
@@ -125,7 +125,7 @@ fi
 
 # 4. Storage / USB Mounts
 echo "[4] USB / Writable Storage:"
-USB_FOUND=$(grep -E '/mnt/usb|/media|/tmp/mnt' /proc/mounts 2>"$NULL")
+USB_FOUND=$(grep -E '/mnt/usb|/mnt/sd|/media|/tmp/mnt' /proc/mounts 2>"$NULL")
 if [ -n "$USB_FOUND" ]; then
   echo "$USB_FOUND" | while read -r _dev _mnt _fs _opts _rest; do
     echo "    -> $_dev on $_mnt ($_fs)"
@@ -189,7 +189,13 @@ if [ "$_off_any" = "0" ]; then
   echo "    -> Offload : None detected (standard Linux stack)"
 fi
 if [ -r /proc/net/route ]; then
-  _wan=$(awk '$2=="00000000" && $8=="00000000"{print $1; exit}' /proc/net/route 2>"$NULL")
+  _wan=""
+  while read -r _if _dst _gw _flg _rc _use _met _msk _rest; do
+    if [ "$_dst" = "00000000" ] && [ "$_msk" = "00000000" ] && [ "$_if" != "lo" ]; then
+      _wan="$_if"
+      break
+    fi
+  done < /proc/net/route
   [ -n "$_wan" ] && echo "    -> WAN Iface : $_wan (from /proc/net/route)"
 fi
 if [ -n "$IPT_BIN" ] && [ "$IPT_OK" = "1" ]; then

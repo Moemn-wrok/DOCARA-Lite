@@ -5,15 +5,19 @@
 NULL="/tmp/docara_null.tmp"
 [ -w /dev/null ] && NULL="/dev/null"
 
-USB_MNT=$(grep ' /mnt/usb' /proc/mounts 2>"$NULL" | grep ' vfat ' | sed -n '1p' | sed 's/^[^ ]* \([^ ]*\) .*/\1/')
-if [ -z "$USB_MNT" ]; then
-  echo "ERROR: No FAT32 USB flash drive found in /proc/mounts!"
-  exit 1
+SCRIPT_DIR="${0%/*}"
+SRC_DIR=""
+if [ -f "$SCRIPT_DIR/docara_portal" ] && [ -f "$SCRIPT_DIR/config.json" ]; then
+  SRC_DIR="$SCRIPT_DIR"
+else
+  USB_MNT=$(grep -E ' /(mnt/usb|mnt/sd|media|tmp/mnt)' /proc/mounts 2>"$NULL" | sed -n '1p' | sed 's/^[^ ]* \([^ ]*\) .*/\1/')
+  if [ -n "$USB_MNT" ]; then
+    SRC_DIR="$USB_MNT/apps"
+  fi
 fi
 
-SRC_DIR="$USB_MNT/apps"
-if [ ! -f "$SRC_DIR/docara_portal" ] || [ ! -f "$SRC_DIR/config.json" ]; then
-  echo "ERROR: Place docara_portal and config.json inside $SRC_DIR first."
+if [ -z "$SRC_DIR" ] || [ ! -f "$SRC_DIR/docara_portal" ] || [ ! -f "$SRC_DIR/config.json" ]; then
+  echo "ERROR: Could not find docara_portal and config.json (checked $SCRIPT_DIR and mounted USB drives)."
   exit 1
 fi
 

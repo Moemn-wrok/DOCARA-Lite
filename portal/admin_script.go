@@ -1467,9 +1467,10 @@ async function loadRouterStatus(target, silent){
           '<div class="hv"><span class="' + bootPillCls + '">' + escHtml(bootLabel) + '</span></div>' +
           '<div class="hs">' + escHtml(pwrNote) + '</div>' +
         '</div>';
-    } else if(hwEl) {
-      hwEl.style.display = 'none';
-    }
+} else if(hwEl) {
+hwEl.style.display = 'none';
+}
+renderRouterServicesPanel(d.services || null);
 
     // 1) LAN Ports with 3-State Hardware Colors (Green=Connected, Red=Unplugged, Black=PHY Disabled) + Rear Strip
     var ports = d.ports || [];
@@ -1675,7 +1676,9 @@ async function loadRouterStatus(target, silent){
         var pp = d.pppoe;
         wh += '<div class="opt-card">' +
           '<div class="opt-hdr"><h4>إعدادات اتصال الإنترنت (PPPoE • ' + escHtml(pp.name || pp.view_name) + ')</h4>' +
-          '<button class="b-green" onclick="applyPPPoE(' + pp.row + ')">تطبيق وتأكيد PPPoE</button></div>' +
+'<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+'<button class="b-blue" onclick="livePPPReconnect(\'DEV.PPP.IF1\')">🔄 إعادة ربط PPPoE حي</button>' +
+'<button class="b-green" onclick="applyPPPoE(' + pp.row + ')">تطبيق وتأكيد PPPoE</button></div></div>' +
           '<div class="form-grid">' +
             '<div><label>اسم مستخدم الخط (PPPoE Username)</label><input id="pp_u" value="' + escHtml(pp.username) + '" style="direction:ltr">' +
             '<span class="set-desc">اسم مستخدم خط الإنترنت المقدم من الشركة.</span></div>' +
@@ -2958,6 +2961,55 @@ async function smartReboot(target){
       }
     }catch(e){} finally { rbPollInFlight = false; }
   }, 2500);
+}
+function renderRouterServicesPanel(svcs){
+  var el = document.getElementById('r_services_panel');
+  if(!el) return;
+  if(!svcs || !Object.keys(svcs).length){ el.style.display = 'none'; el.innerHTML = ''; return; }
+  var defs = [
+    {k:'ftp',           lbl:'خادم FTP (vsftpd)',      desc:'نقل الملفات عبر الشبكة المحلية'},
+    {k:'ftp_anon',      lbl:'دخول FTP مجهول',         desc:'يُنصح بإيقافه لأمان الشبكة'},
+    {k:'upnp',          lbl:'خدمة UPnP IGD',          desc:'فتح البورتات تلقائياً للألعاب والتطبيقات'},
+    {k:'dms',           lbl:'خادم الوسائط DMS/DLNA',  desc:'مشاركة الوسائط على الشبكة المحلية'},
+    {k:'samba',         lbl:'مشاركة الملفات Samba',   desc:'مشاركة ملفات الفلاشة عبر SMB'},
+    {k:'nat_fullcone',  lbl:'FullCone NAT (ألعاب)',   desc:'تسهيل اتصال الألعاب والـ P2P (NAT Type 1/2)'},
+    {k:'anti_arp_mitm', lbl:'حماية Anti-ARP-MITM',    desc:'منع هجمات انتحال الـ ARP على الشبكة'},
+    {k:'anti_dos',      lbl:'حماية Anti-DoS',         desc:'الحماية من هجمات إغراق الحزم'}
+  ];
+  var cards = '';
+  defs.forEach(function(it){
+    if(typeof svcs[it.k] !== 'boolean') return;
+    var on = svcs[it.k];
+    var pill = on ? '<span class="pill-on">مفعّل (ON)</span>' : '<span class="pill-off">متوقف (OFF)</span>';
+    var btnCls = on ? 'b-red' : 'b-green';
+    var btnTxt = on ? 'إيقاف' : 'تفعيل';
+    cards += '<div class="hw-card" style="display:flex;flex-direction:column;justify-content:space-between;gap:8px">' +
+      '<div><div class="hk">' + escHtml(it.lbl) + '</div><div class="hv">' + pill + '</div><div class="hs">' + escHtml(it.desc) + '</div></div>' +
+      '<button type="button" class="' + btnCls + '" style="width:100%" onclick="toggleRouterService(\'' + it.k + '\',' + (!on) + ',\'' + escJs(it.lbl) + '\')">' + btnTxt + '</button>' +
+    '</div>';
+  });
+  if(!cards){ el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = 'block';
+  el.innerHTML = '<div class="opt-card"><div class="opt-hdr"><h4>🛡️ الخدمات والأمان (متزامن مع صفحة الويب الرسمية)</h4></div><div class="hw-grid">' + cards + '</div></div>';
+}
+async function toggleRouterService(svc, enable, label){
+  var act = enable ? 'تفعيل' : 'إيقاف';
+  if(!confirm(act + ' «' + label + '» على راوتر ' + (curRouter === 'we' ? 'WE' : 'فودافون') + ' وحفظه في قاعدة البيانات؟')) return;
+  toast('جارٍ ' + act + ' ' + label + '...', false);
+  var res = await apiPost('/admin/api/router/apply', {target:curRouter, action:'service_toggle', service:svc, enable:!!enable, save:true}, {skipOverview:true});
+  if(res && res.ok){
+    toast((res.verified ? '✅ تم التطبيق والتحقق العكسي بنجاح: ' : '⚠️ تم الحفظ (قد يتطلب إعادة تشغيل): ') + label, false);
+    loadRouterStatus(curRouter);
+  }
+}
+async function livePPPReconnect(ifId){
+  if(!confirm('إعادة ربط اتصال PPPoE الحي (' + ifId + ') الآن؟ سينقطع الإنترنت ~10 ثوانٍ فقط.')) return;
+  toast('جارٍ إعادة ربط PPPoE الحي...', false);
+  var res = await apiPost('/admin/api/router/apply', {target:curRouter, action:'ppp_reconnect', ifname:ifId, mode:'reconnect'}, {skipOverview:true});
+  if(res && res.ok){
+    toast('✅ تم إرسال أمر إعادة ربط PPPoE بنجاح', false);
+    setTimeout(function(){ loadRouterStatus(curRouter); }, 3000);
+  }
 }
 function applyPPPoE(row){
   var uVal = document.getElementById('pp_u').value.trim();

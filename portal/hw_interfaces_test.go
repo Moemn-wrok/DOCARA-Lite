@@ -144,3 +144,14 @@ func TestHW_PPPOEAndServiceToggle(t *testing.T) {
 		t.Fatalf("expected non-whitelisted service to be rejected")
 	}
 }
+
+func TestHW_ParseServicesSection(t *testing.T) {
+	sample := "@@SVC:FTPServerCfg@@\n<DM name=\"FtpEnable\" val=\"1\"/>\n<DM name=\"FtpAnon\" val=\"0\"/>\n@@SVC:NatMode@@\n<DM name=\"Mode\" val=\"2\"/>\n@@SVC:SambaCfg@@\nError\n"
+	svcs := parseServicesSection(sample)
+	if !svcs["ftp"] || svcs["ftp_anon"] || !svcs["nat_fullcone"] {
+		t.Fatalf("unexpected parsed services: %+v", svcs)
+	}
+	if _, exists := svcs["samba"]; exists {
+		t.Fatalf("expected missing/error table samba to be omitted, got %+v", svcs)
+	}
+}

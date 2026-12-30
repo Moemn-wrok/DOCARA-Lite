@@ -615,3 +615,68 @@ func resolveVaultServiceToggle(service string, enable bool) (table, key, val str
 		return "", "", "", false
 	}
 }
+
+// parseServicesSection parses tagged "@@SVC:<Table>@@" sendcmd DB dumps into a map of live service states.
+// Only services whose table actually exists on the target router are included in the returned map.
+func parseVaultServicesSection(raw string) map[string]bool {
+	res := make(map[string]bool)
+	curTbl := ""
+	for _, line := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(line)
+		if strings.HasPrefix(s, "@@SVC:") && strings.HasSuffix(s, "@@") {
+			curTbl = strings.TrimSuffix(strings.TrimPrefix(s, "@@SVC:"), "@@")
+			continue
+		}
+		if curTbl == "" || !strings.Contains(s, "name=") || !strings.Contains(s, "val=") {
+			continue
+		}
+		extractAttr := func(attr string) string {
+			p := attr + `="`
+			i := strings.Index(s, p)
+			if i < 0 {
+				return ""
+			}
+			rest := s[i+len(p):]
+			j := strings.Index(rest, `"`)
+			if j < 0 {
+				return ""
+			}
+			return rest[:j]
+		}
+		k := extractAttr("name")
+		v := extractAttr("val")
+		switch curTbl {
+		case "FTPServerCfg":
+			if k == "FtpEnable" {
+				res["ftp"] = (v == "1")
+			} else if k == "FtpAnon" {
+				res["ftp_anon"] = (v == "1")
+			}
+		case "UPnPCfg":
+			if k == "EnableUPnPIGD" {
+				res["upnp"] = (v == "1")
+			}
+		case "DMSCfg":
+			if k == "Enable" {
+				res["dms"] = (v == "1")
+			}
+		case "SambaCfg":
+			if k == "EnableSmb" {
+				res["samba"] = (v == "1")
+			}
+		case "NatMode":
+			if k == "Mode" {
+				res["nat_fullcone"] = (v == "2")
+			}
+		case "AntiArpMitm":
+			if k == "Enable" {
+				res["anti_arp_mitm"] = (v == "1")
+			}
+		case "FWLevel":
+			if k == "AntiDoSEnable" {
+				res["anti_dos"] = (v == "1")
+			}
+		}
+	}
+	return res
+}

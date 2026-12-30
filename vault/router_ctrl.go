@@ -194,6 +194,7 @@ type RouterStatusPayload struct {
 	Tables            []string          `json:"tables"`
 	HW                *HardwareMetrics  `json:"hw,omitempty"`
 	Interfaces        []InterfaceInfo   `json:"interfaces,omitempty"`
+	Services          map[string]bool   `json:"services,omitempty"`
 }
 
 type RouterController struct {
@@ -1262,6 +1263,7 @@ echo "@@SEC:CPUUSAGE@@"; [ -r /proc/cpuusage ] && cat /proc/cpuusage
 echo "@@SEC:BOOTREC@@"; [ -r /proc/zte/bbx/BootRecord ] && cat /proc/zte/bbx/BootRecord
 echo "@@SEC:WFTEMP2G@@"; [ -d /sys/class/net/wlan0 ] && [ -x /sbin/iwpriv ] && /sbin/iwpriv wlan0 stat
 echo "@@SEC:WFTEMP5G@@"; if [ -d /sys/class/net/wlan5g0 ] && [ -x /sbin/iwpriv ]; then /sbin/iwpriv wlan5g0 stat; elif [ -d /sys/class/net/wlan5 ] && [ -x /sbin/iwpriv ]; then /sbin/iwpriv wlan5 stat; fi
+echo "@@SEC:SERVICES@@"; for t in FTPServerCfg UPnPCfg DMSCfg SambaCfg NatMode AntiArpMitm FWLevel; do echo "@@SVC:$t@@"; sendcmd 1 DB p $t; done
 echo "@@SEC:SWST@@"; for i in 0 1 2 3; do echo "PORT=$i"; sendcmd 1 switch_mgr getPortStatus $i; done
 echo "@@SEC:NETDEV@@"; cat /proc/net/dev
 echo "@@SEC:IFMETA@@"; E=/tmp/doc_if.err; [ -w /dev/null ] && E=/dev/null; for d in /sys/class/net/*; do n=${d##*/}; echo "$n|$(cat $d/address 2>$E)|$(cat $d/mtu 2>$E)|$(cat $d/flags 2>$E)|$(cat $d/operstate 2>$E)|$(cat $d/carrier 2>$E)"; done; [ "$E" != "/dev/null" ] && rm -f "$E"
@@ -1351,6 +1353,9 @@ echo "@@SEC:TABLES@@"; sendcmd 1 DB all
 		hw.WiFiTemp5G = t
 	}
 	res.HW = hw
+	if svcs := parseVaultServicesSection(sec["SERVICES"]); len(svcs) > 0 {
+		res.Services = svcs
+	}
 	swMap := parseVaultSwitchBlock(sec["SWST"])
 	ifProfiles := rc.getIfaceProfiles(target)
 	ifMetaMAC := make(map[string]string)

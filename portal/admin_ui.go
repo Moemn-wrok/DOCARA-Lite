@@ -523,7 +523,8 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
   <div id="router_err" class="err-box" style="display:none"></div>
   <div id="r_devinfo_bar" class="devinfo-bar" style="display:none"></div>
   <div id="router_summary" class="stats" style="margin-bottom:12px"></div>
-  <div id="r_hw_panel" class="hw-grid" style="display:none"></div>
+<div id="r_hw_panel" class="hw-grid" style="display:none"></div>
+<div id="r_services_panel" style="display:none;margin-top:12px"></div>
 
   <div class="subtabs">
     <button class="subtab act" data-rsub="ports" onclick="showRSub('ports',this)">بورتات LAN والأجهزة</button>

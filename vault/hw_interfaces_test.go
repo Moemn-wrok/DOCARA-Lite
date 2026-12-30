@@ -86,3 +86,14 @@ func TestVaultHW_PPPOEAndServiceToggle(t *testing.T) {
 		t.Fatalf("expected non-whitelisted service to be rejected")
 	}
 }
+
+func TestVaultHW_ParseServicesSection(t *testing.T) {
+	sample := "@@SVC:FTPServerCfg@@\n<DM name=\"FtpEnable\" val=\"0\"/>\n<DM name=\"FtpAnon\" val=\"1\"/>\n@@SVC:UPnPCfg@@\n<DM name=\"EnableUPnPIGD\" val=\"1\"/>\n"
+	svcs := parseVaultServicesSection(sample)
+	if svcs["ftp"] || !svcs["ftp_anon"] || !svcs["upnp"] {
+		t.Fatalf("unexpected vault parsed services: %+v", svcs)
+	}
+	if _, exists := svcs["nat_fullcone"]; exists {
+		t.Fatalf("expected absent nat_fullcone to be omitted, got %+v", svcs)
+	}
+}

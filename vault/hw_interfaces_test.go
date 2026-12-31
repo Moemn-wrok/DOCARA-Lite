@@ -15,23 +15,23 @@ func TestVaultHW_SwitchBlockAndTempAndMAC(t *testing.T) {
 	if !ok || tc != 55 {
 		t.Fatalf("WE temp mismatch: %d %v", tc, ok)
 	}
-	if _, err := validateVaultMAC("B4:72:D4:00:10:CE"); err != nil {
+	if _, err := validateVaultMAC("20:30:40:50:60:CE"); err != nil {
 		t.Fatalf("valid WE MAC failed: %v", err)
 	}
-	if _, err := validateVaultMAC("03:72:D4:00:10:CE"); err == nil {
+	if _, err := validateVaultMAC("03:30:40:50:60:CE"); err == nil {
 		t.Fatalf("multicast MAC must be rejected")
 	}
 }
 
 func TestVaultHW_SequentialPortMACsWE(t *testing.T) {
-	m1 := parseVaultSetmacMAC1("      MAC1[ID:   256] is set to b4 72 d4 00 10 ce\n")
-	if m1 != "B4:72:D4:00:10:CE" {
+	m1 := parseVaultSetmacMAC1("      MAC1[ID:   256] is set to 20 30 40 50 60 ce\n")
+	if m1 != "20:30:40:50:60:CE" {
 		t.Fatalf("parseVaultSetmacMAC1 failed: %q", m1)
 	}
-	weRes := map[string]bool{"B4:72:D4:00:10:CE": true, "B4:72:D4:00:10:CF": true, "B4:72:D4:00:10:D0": true}
+	weRes := map[string]bool{"20:30:40:50:60:CE": true, "20:30:40:50:60:CF": true, "20:30:40:50:60:D0": true}
 	plan := computeVaultSequentialPortMACs(m1, []string{"eth0", "eth1", "eth2", "eth3"}, weRes, nil)
-	if plan["eth0"] != "B4:72:D4:00:10:CE" || plan["eth1"] != "B4:72:D4:00:10:D1" ||
-		plan["eth2"] != "B4:72:D4:00:10:D2" || plan["eth3"] != "B4:72:D4:00:10:D3" {
+	if plan["eth0"] != "20:30:40:50:60:CE" || plan["eth1"] != "20:30:40:50:60:D1" ||
+		plan["eth2"] != "20:30:40:50:60:D2" || plan["eth3"] != "20:30:40:50:60:D3" {
 		t.Fatalf("WE sequential plan mismatch: %+v", plan)
 	}
 }

@@ -97,7 +97,7 @@ func TestLiveWiFi_WE5G_SSIDChangeAutoPMKAndDownGuard(t *testing.T) {
 }
 
 func TestLiveWiFi_ParseIFConfigUpMapAndVFScript(t *testing.T) {
-	raw := "wlan0     Link encap:Ethernet  HWaddr B4:72:D4:00:10:CE\n          UP BROADCAST RUNNING MULTICAST  MTU:1500  Metric:1\n\nwlan3     Link encap:Ethernet  HWaddr B6:72:D4:30:10:CE\n          BROADCAST MULTICAST  MTU:1500  Metric:1\n"
+	raw := "wlan0     Link encap:Ethernet  HWaddr 20:30:40:50:60:CE\n          UP BROADCAST RUNNING MULTICAST  MTU:1500  Metric:1\n\nwlan3     Link encap:Ethernet  HWaddr 22:30:40:50:60:CE\n          BROADCAST MULTICAST  MTU:1500  Metric:1\n"
 	m := parseIFConfigUpMap(raw)
 	if !m["wlan0"] || m["wlan3"] {
 		t.Fatalf("unexpected parseIFConfigUpMap result: %v", m)

@@ -46,34 +46,38 @@ type UserConfig struct {
 }
 
 type AppConfig struct {
-	RouterIP            string            `json:"router_ip"`
-	ListenPort          int               `json:"listen_port"`
-	BrandSubtitle       string            `json:"brand_subtitle,omitempty"`
-	VPNProxyPort        int               `json:"vpn_proxy_port"`
-	VPNAllowHTTPHost    bool              `json:"vpn_allow_http_host"`
-	VPNSNIDomains       []string          `json:"vpn_sni_domains"`
-	LanIface            string            `json:"lan_iface"`
-	StateDir            string            `json:"state_dir"`
-	MikrotikDir         string            `json:"mikrotik_dir"`
-	VaultURL            string            `json:"vault_url,omitempty"`
-	VaultToken          string            `json:"vault_token,omitempty"`
-	AutoSyncMikrotik    *bool             `json:"auto_sync_mikrotik"`
-	EventLogSaveEnabled *bool             `json:"event_log_save_enabled,omitempty"`
-	EventLogSaveMin     int               `json:"event_log_save_min,omitempty"`
-	EventLogMaxRAM      int               `json:"event_log_max_ram,omitempty"`
-	AdminUser           string            `json:"admin_user"`
-	AdminPass           string            `json:"admin_pass"`
-	TelegramToken       string            `json:"telegram_token"`
-	TelegramChatID      int64             `json:"telegram_chat_id"`
-	TelegramPingEnabled *bool             `json:"telegram_ping_enabled,omitempty"`
-	PinIntervalSec      int               `json:"pin_interval_sec"`
-	KeepaliveTimeoutSec int               `json:"keepalive_timeout_sec"`
-	VFLedOff            bool              `json:"vf_led_off,omitempty"`
-	WELedOff            bool              `json:"we_led_off,omitempty"`
-	BypassMACs          []string          `json:"bypass_macs"`
-	BlockedMACs         []string          `json:"blocked_macs,omitempty"`
-	DeviceNames         map[string]string `json:"device_names"`
-	Users               []UserConfig      `json:"users"`
+	RouterIP            string             `json:"router_ip"`
+	ListenPort          int                `json:"listen_port"`
+	BrandSubtitle       string             `json:"brand_subtitle,omitempty"`
+	VPNProxyPort        int                `json:"vpn_proxy_port"`
+	VPNAllowHTTPHost    bool               `json:"vpn_allow_http_host"`
+	VPNSNIDomains       []string           `json:"vpn_sni_domains"`
+	LanIface            string             `json:"lan_iface"`
+	StateDir            string             `json:"state_dir"`
+	MikrotikDir         string             `json:"mikrotik_dir"`
+	VaultURL            string             `json:"vault_url,omitempty"`
+	VaultToken          string             `json:"vault_token,omitempty"`
+	AutoSyncMikrotik    *bool              `json:"auto_sync_mikrotik"`
+	EventLogSaveEnabled *bool              `json:"event_log_save_enabled,omitempty"`
+	EventLogSaveMin     int                `json:"event_log_save_min,omitempty"`
+	EventLogMaxRAM      int                `json:"event_log_max_ram,omitempty"`
+	AdminUser           string             `json:"admin_user"`
+	AdminPass           string             `json:"admin_pass"`
+	TelegramToken       string             `json:"telegram_token"`
+	TelegramChatID      int64              `json:"telegram_chat_id"`
+	TelegramPingEnabled *bool              `json:"telegram_ping_enabled,omitempty"`
+	PinIntervalSec      int                `json:"pin_interval_sec"`
+	KeepaliveTimeoutSec int                `json:"keepalive_timeout_sec"`
+	VFLedOff            bool               `json:"vf_led_off,omitempty"`
+	WELedOff            bool               `json:"we_led_off,omitempty"`
+	BypassMACs          []string           `json:"bypass_macs"`
+	BlockedMACs         []string           `json:"blocked_macs,omitempty"`
+	DeviceNames         map[string]string  `json:"device_names"`
+	TopologyMode        string             `json:"topology_mode,omitempty"`
+	MemoryProfile       string             `json:"memory_profile,omitempty"`
+	PairedNodes         []PairedNode       `json:"paired_nodes,omitempty"`
+	WANHandover         *WANHandoverConfig `json:"wan_handover,omitempty"`
+	Users               []UserConfig       `json:"users"`
 }
 
 type UserState struct {
@@ -192,6 +196,9 @@ type Portal struct {
 	caps             PlatformCaps
 	persistMu        sync.Mutex
 	persist          PersistenceStatus
+	topoMu           sync.Mutex
+	topoStageMu      sync.Mutex
+	topoStage        *topoStageSession
 	offloadPlan      []offloadStep
 	fwExtraRules     map[string][][]string // guarded by fwMu
 	origDstErrLogged atomic.Bool
@@ -244,7 +251,7 @@ type Portal struct {
 }
 
 const (
-	appVersion    = "v7.8.0-public"
+	appVersion    = "v7.9.0-public"
 	mbBytes       = 1000 * 1000
 	gbBytes       = 1000 * 1000 * 1000
 	soOriginalDst = 80
@@ -637,6 +644,7 @@ func main() {
 	logPath := flag.String("log", "/var/apps/docara.log", "log file path in daemon mode")
 	pidPath := flag.String("pid", "/var/apps/docara.pid", "pid file path")
 	showVer := flag.Bool("version", false, "Print version and license information")
+	sha256Flag := flag.Bool("sha256", false, "Print SHA-256 hex digest of given file paths and exit")
 	persistStatusFlag := flag.Bool("persist-status", false, "Probe and print adaptive reboot persistence status as JSON and exit")
 	installPersistFlag := flag.Bool("install-persist", false, "Install adaptive reboot persistence on supported routers and exit")
 	uninstallPersistFlag := flag.Bool("uninstall-persist", false, "Remove DOCARA-Lite managed reboot persistence and exit")
@@ -646,6 +654,9 @@ func main() {
 	if *showVer {
 		fmt.Printf("DOCARA-Lite Portal %s\nCopyright (c) 2026 Dr. Ahmed Reda Abdella\nLicense: GNU GPLv3 (https://github.com/DrAhmedReda/DOCARA-Lite)\n", appVersion)
 		return
+	}
+	if *sha256Flag {
+		os.Exit(runSHA256CLI(flag.Args()))
 	}
 	if *persistStatusFlag || *installPersistFlag || *uninstallPersistFlag {
 		vURL := resolvePersistVaultURL(*cfgPath, *vaultFlag)
@@ -792,6 +803,10 @@ func main() {
 		cfg.EventLogSaveMin = 15
 	}
 	cfg.EventLogMaxRAM = clampEventLogMaxRAM(cfg.EventLogMaxRAM)
+	memLim := applyAdaptiveMemoryLimits(cfg.MemoryProfile, int(effectiveMaxTotalTunnels), cfg.EventLogMaxRAM)
+	effectiveMaxTotalTunnels = int32(memLim.MaxTotalTunnels)
+	cfg.EventLogMaxRAM = memLim.EventLogMaxRAM
+	log.Printf("Adaptive Memory Profile: %s (RAM=%dMB | GOMEMLIMIT=%dMB | GC=%d%% | maxTunnels=%d | eventLogMax=%d)", memLim.Name, memLim.DetectedRAMMB, memLim.GoMemLimitMB, memLim.GCPercent, effectiveMaxTotalTunnels, cfg.EventLogMaxRAM)
 	if cfg.AdminUser == "" {
 		cfg.AdminUser = "admin"
 	}
@@ -1029,6 +1044,17 @@ func main() {
 	mux.HandleFunc("/admin/api/persist/install", p.handleAdminPersistInstall)
 	mux.HandleFunc("/admin/api/persist/uninstall", p.handleAdminPersistUninstall)
 	mux.HandleFunc("/admin/api/persist/autowake", p.handleAdminPersistAutoWake)
+
+	// Adaptive Topology Radar & Deep Telnet Profiler API (v7.9 Read-Only)
+	mux.HandleFunc("/admin/api/topology/scan", p.handleAdminTopologyScan)
+	mux.HandleFunc("/admin/api/topology/probe", p.handleAdminTopologyProbe)
+	mux.HandleFunc("/admin/api/topology/nodes", p.handleAdminTopologyNodes)
+	mux.HandleFunc("/admin/api/topology/nodes/pair", p.handleAdminTopologyPairNode)
+	mux.HandleFunc("/admin/api/topology/nodes/unpair", p.handleAdminTopologyUnpairNode)
+	mux.HandleFunc("/admin/api/topology/demote-ap", p.handleAdminTopologyDemoteAP)
+	mux.HandleFunc("/admin/api/topology/switch-mode", p.handleAdminTopologySwitchMode)
+	mux.HandleFunc("/admin/api/topology/wan-profile", p.handleAdminTopologyWANProfile)
+	mux.HandleFunc("/topo-stg/", p.handleTopoStageServe)
 
 	mux.HandleFunc("/", p.handleRoot)
 

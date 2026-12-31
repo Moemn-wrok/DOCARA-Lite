@@ -118,6 +118,23 @@ ensure_usb_and_vault() {
     fi
   fi
 
+  if [ "$DOCARA_MODE" = "single_we" ]; then
+    P_PID=$(ps | awk '!/awk/ && /docara_portal/{print $1}')
+    if [ -z "$P_PID" ] && [ -n "$USB_MNT" ] && [ -f "$USB_MNT/apps/docara_portal" ] && [ -f "$USB_MNT/apps/config.json" ]; then
+      mkdir -p /var/apps
+      rm -f /var/docara_vault 2>/dev/null
+      [ -w /proc/sys/vm/overcommit_memory ] && echo 1 > /proc/sys/vm/overcommit_memory 2>/dev/null
+      cp -f "$USB_MNT/apps/docara_portal" /var/apps/docara_portal
+      chmod 755 /var/apps/docara_portal
+      /var/apps/docara_portal -config "$USB_MNT/apps/config.json" -log /var/apps/docara.log -pid /var/apps/docara.pid -daemon >/tmp/we_portal_boot.log 2>&1
+      log "Started local single-router docara_portal on WE (DOCARA_MODE=single_we, USB=$USB_MNT)"
+      sleep 3
+    fi
+    return 0
+  fi
+
+  P_CHK=$(ps | awk '!/awk/ && /docara_portal/{print $1}')
+  [ -z "$P_CHK" ] && rm -f /var/apps/docara_portal /var/apps/.stg_bin 2>/dev/null
   VAULT_PID=$(ps | awk '{skip=0;hit=0;for(i=2;i<=NF;i++){if($i~/(^|\/)(awk|grep|egrep|fgrep|sed|vi|vim|cat|less|more|cp|mv|rm|chmod|ls|sh|ash|docara_ota_apply\.sh)$/){skip=1;break}if($i~/(^|\/)docara_vault$/){hit=1;break}}if(!skip&&hit)print $1}')
   if [ -z "$VAULT_PID" ]; then
     if [ -n "$USB_MNT" ] && [ -f "$USB_MNT/apps/docara_vault" ]; then
@@ -140,8 +157,10 @@ LAST_STATE=""
 WAIT_CNT=0
 
 while true; do
+  DOCARA_MODE="dual"
   [ -r /userconfig/docara.env ] && . /userconfig/docara.env
   [ -r /userconfig/vf_creds.env ] && . /userconfig/vf_creds.env
+  [ -r /userconfig/docara_mode.env ] && . /userconfig/docara_mode.env
   if [ -f "$LOG" ]; then
     LOG_BYTES=$(wc -c < "$LOG" 2>/dev/null | awk '{print $1+0}')
     if [ "${LOG_BYTES:-0}" -gt 102400 ]; then
@@ -149,6 +168,15 @@ while true; do
     fi
   fi
   ensure_usb_and_vault
+
+  if [ "$DOCARA_MODE" = "single_we" ]; then
+    if [ "$LAST_STATE" != "SINGLE_WE" ]; then
+      log "Running in single_we mode (Vault & Vodafone boot paused by /userconfig/docara_mode.env)"
+      LAST_STATE="SINGLE_WE"
+    fi
+    sleep 15
+    continue
+  fi
 
   if [ -z "$VF_PASS" ]; then
     if [ "$LAST_STATE" != "NOCREDS" ]; then

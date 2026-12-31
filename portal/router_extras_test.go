@@ -51,7 +51,7 @@ IPv6CP  Status           = STATUS_DOWN
 }
 
 func TestVFWAN_ValidationAcceptsAnyISPUsername(t *testing.T) {
-	if err := validateVFWANUpdate("Ahmed", "ipv4", 1492, 9, false, 0, 0, "78269344@tedata.net.eg", "MyPass#1"); err != nil {
+	if err := validateVFWANUpdate("Ahmed", "ipv4", 1492, 9, false, 0, 0, "12345678@isp.example", "MyPass#1"); err != nil {
 		t.Fatalf("valid WE/TEData username should pass without Vodafone restriction: %v", err)
 	}
 	if err := validateVFWANUpdate("Ahmed", "ipv4", 1492, 0, false, 0, 0, "", ""); err == nil {

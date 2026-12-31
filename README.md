@@ -1,4 +1,4 @@
-# 🚀 DOCARA-Lite (v7.8.0-public Release)
+# 🚀 DOCARA-Lite (v7.9.0-public Release)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/Go-1.22%2B%20(Zero%20Deps)-00ADD8.svg)](https://go.dev/)
@@ -17,7 +17,20 @@
 
 ---
 
-## 🆕 أبرز ما يميّز إصدار `v7.8.0-public` (محرك الاستمرارية التكيّفي بعد الريستارت)
+## 🆕 أبرز ما يميّز إصدار `v7.9.0-public` (رادار الشبكة الذكي ومحرك تبديل الطوبولوجيا الآمن)
+
+* **📡 رادار الشبكة الذكي والفاحص العميق (`LAN Radar + Deep Telnet Profiler`):**
+  * مسح قرائي آمن للشبكة المحلية مع فحص تفصيلي عبر **Telnet** للراوترات المستهدفة (المعمارية، الرام، `/var tmpfs`، الفلاشة، حالة `sendcmd`/`UCI`، ومستوى الاستمرارية) بدون تعديل أي إعداد، مع توصية ذكية بدور كل راوتر.
+* **🔗 إقران العُقد وتحويل الراوتر الثانوي إلى Access Point نقي (`Zero-Lockout AP Demotion`):**
+  * اكتشاف حقيقي لحالة **DHCP** على راوترات **ZTE** و**OpenWrt/UCI**، وتحويل الراوتر المساعد إلى **Pure AP** بخطوة واحدة مع حارس منع فقدان الوصول (`Zero-Lockout`) وتحقق فوري بعد التنفيذ.
+* **🔄 محرك التبديل التشفيري بين الأوضاع (`Dual-Router ⇄ Single-Direct`):**
+  * **تحقق مسبق صارم (`Pre-Flight Safety Audit` + `Dry-Run`):** فحص الرام ومساحة `/var` والفلاشة ومطابقة **SHA-256** (عبر أمر `-sha256` المدمج) وبوابة صحة **`/healthz`** قبل إيقاف البورتال القديم، مع تفعيل بروفايل الذاكرة المدمج **`compact-96m`** تلقائياً على الراوترات محدودة الرام (مثل **WE ZTE F670L**).
+  * **نقل WAN الذكي مع حماية الإنترنت (`Q-in-Q & Blackout Guards`):** كشف ديناميكي لجداول `WANCPPP / PPPIF / EthLink / EthVlan / PortBinding` حسب `ViewName` (مع حماية مطلقة لـ `LAN_LINK` ووصلة الفايبر `omci_ipv4_static_2`)، ومنع فك ربط الـ `Bridge` تلقائياً إذا لم يكن هناك اتصال `PPPoE` مُنشأ مسبقاً على الهدف (`PPPIF RowCount=0`)، والتمييز التلقائي بين مدخل الفايبر (`EthVlan` مفعّل) ومدخل `Ethernet WAN` خلف `Bridge` (إجبار `VlanEnable=0` لمنع تضارب **Q-in-Q**).
+  * **تبادل ذرّي لعناوين الـ IP بدون تصادم (`10.0.0.1 ⇄ 10.0.0.2`) + عودة بضغطة واحدة:** ضبط تلقائي لنطاق `DHCP4sPool`، هامش زمني آمن لمنع تصادم الـ IP، إعادة تشغيل نظيفة لاستعادة عزل `PortBinding` العتادي، وعزل تلقائي لإعدادات بورتات فودافون عن التشغيل على راوتر WE، وتنظيف تلقائي لـ `/var tmpfs` في `scripts/watchdog.sh` مع دعم `DOCARA_MODE`.
+
+---
+
+## 🔒 محرك الاستمرارية التكيّفي بعد الريستارت (منذ `v7.8.0-public`)
 
 * **🔒 محرك الاستمرارية التكيّفي (`Adaptive Persistence Engine` — 4 مستويات أمان):**
   * **فحص صامت للقراءة فقط عند الإقلاع (`Read-Only Probe`):** يفحص تلقائياً صلاحيات العملية (`euid`)، نوع ومساحة نظام الملفات (`/proc/mounts` و`statfs`)، وأنظمة الإقلاع المتاحة بدون كتابة بايت واحد على القرص.
@@ -107,7 +120,7 @@
    * في أعلى الصفحة دي اضغط الزر الأخضر **`<> Code`** ← اضغط **`Download ZIP`**.
    * بعد التحميل اضغط كليك يمين على الملف المضغوط ← **`Extract All`** وفكّه على سطح المكتب في مجلد اسمه **`DOCARA-Lite`**.
 2. **تحميل ملفات التشغيل الجاهزة (`Binaries`):**
-   * افتح صفحة **[Releases (v7.8.0-public)](https://github.com/DrAhmedReda/DOCARA-Lite/releases/latest)** وانزل لقسم **Assets**.
+   * افتح صفحة **[Releases (v7.9.0-public)](https://github.com/DrAhmedReda/DOCARA-Lite/releases/latest)** وانزل لقسم **Assets**.
    * لو راوترك **ZTE H1601P V9** أو **WE F670L**:
      * للوضع الفردي (راوتر واحد): حمّل **`docara_portal_armv5`**.
      * للوضع المزدوج (راوترين): حمّل **`docara_portal_armv5`** + **`docara_vault_armv5`**.
@@ -273,7 +286,7 @@ powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
      powershell -ExecutionPolicy Bypass -File .\tools\setup_wizard.ps1
      ```
 2. **البورتال يعمل لكن تحديد السرعة لا يُطبّق (خاصة على `ZTE H188A` أو راوترات Broadcom/MediaTek):**
-   * تأكد أولاً إنك على إصدار **`v7.6.0-public`** فأحدث (ويُفضّل أحدث إصدار **`v7.8.0-public`**).
+   * تأكد أولاً إنك على إصدار **`v7.6.0-public`** فأحدث (ويُفضّل أحدث إصدار **`v7.9.0-public`**).
    * افتح لوحة التحكم ← تبويب **«الاستثناءات والإعدادات»** ← بطاقة **`🧠 محرك التكيّف وقدرات الهاردوير`**:
      * تحقق من أن **`تجاوز تسريع الهاردوير`** يعرض `✓` (مثل `broadcom_fc ✓` أو `zte_ffe ✓` أو `econet_hwnat ✓`).
      * تحقق من أن **`nat REDIRECT ✓`** (أو `xt_hashlimit ✓`).

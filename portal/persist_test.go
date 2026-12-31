@@ -189,7 +189,7 @@ func TestPersist_PathSanitizerAndAutoWakeSecurity(t *testing.T) {
 	if !strings.Contains(ps1, "Export-Clixml") || !strings.Contains(ps1, "10.0.0.1") {
 		t.Fatalf("PS1 Auto-Wake missing DPAPI or IP")
 	}
-	if strings.Contains(ps1, "Ahmed2024") {
+	if strings.Contains(ps1, "SamplePass#99") {
 		t.Fatalf("Auto-Wake script must NEVER embed any password")
 	}
 

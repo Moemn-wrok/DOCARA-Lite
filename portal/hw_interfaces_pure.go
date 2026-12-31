@@ -339,7 +339,7 @@ func parseEthPortIndex(ifname string, fallbackRow int) int {
 func validateCustomMAC(mac string) (string, error) {
 	m := strings.ToUpper(strings.TrimSpace(strings.ReplaceAll(mac, "-", ":")))
 	if !reMACStrict.MatchString(m) {
-		return "", fmt.Errorf("صيغة عنوان MAC غير صالحة (المثال الصحيح: 74:86:6F:5A:95:E3)")
+		return "", fmt.Errorf("صيغة عنوان MAC غير صالحة (المثال الصحيح: 10:20:30:40:50:E3)")
 	}
 	if m == "00:00:00:00:00:00" || m == "FF:FF:FF:FF:FF:FF" {
 		return "", fmt.Errorf("لا يمكن استخدام عنوان MAC صفري أو Broadcast")

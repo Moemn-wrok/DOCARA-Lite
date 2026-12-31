@@ -490,8 +490,8 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
         <rect x="76" y="62" width="16" height="8" rx="1.5" fill="#0284c7"/>
       </svg>
       <div>
-        <h4>راوتر فودافون — ZTE H1601P V9</h4>
-        <div class="rmeta ltr">10.0.0.1 • Wi-Fi 6 (MT7916 • 160MHz) • Portal</div>
+        <h4 id="rcard_vf_title">راوتر فودافون — ZTE H1601P V9</h4>
+        <div class="rmeta ltr" id="rcard_vf_meta">10.0.0.1 • Wi-Fi 6 (MT7916 • 160MHz) • Portal</div>
         <div class="ssid-pills" id="card_vf_ssids"><span class="pill-pri">جاري قراءة شبكات الواي فاي...</span></div>
       </div>
     </div>
@@ -1141,6 +1141,289 @@ label{display:block;font-size:12px;color:#cbd5e1;margin:6px 0 4px;font-weight:60
     </div>
   </div>
 
+  <div class="sec-box" id="topology_card">
+    <h3 style="margin:0 0 6px;color:#38bdf8">🧭 مركز تبديل أوضاع الراوترات والربط الذكي (Adaptive Topology)</h3>
+    <div class="hint" style="margin-bottom:10px">
+      اختر وضع التشغيل بوضوح في خطوة واحدة، واحفظ إعدادات الـ <b class="ltr">PPPoE / VLAN / Bridge</b> مرة واحدة ليتم التبديل بين الراوترين بضغطة زر مع مطابقة <b class="ltr">SHA-256</b> وصمام أمان <b class="ltr">/healthz</b>.
+    </div>
+
+    <div class="form-grid" style="margin-bottom:10px">
+      <div class="stat" style="margin:0"><div class="k">الوضع النشط حالياً</div><div class="v" id="topo_cur_mode" style="font-size:13px">-</div></div>
+      <div class="stat" style="margin:0"><div class="k">الراوتر الحالي / المعمارية</div><div class="v ltr" id="topo_host_info" style="font-size:13px">-</div></div>
+      <div class="stat" style="margin:0"><div class="k">أجهزة الشبكة / Telnet</div><div class="v" id="topo_counts" style="font-size:13px">-</div></div>
+    </div>
+
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:8px;margin-bottom:12px">
+      <div id="topo_qcard_dual" onclick="selectQuickTopologyMode('dual-router')" style="cursor:pointer;padding:10px;border-radius:10px;background:#0f172a;border:1px solid #334155">
+        <div style="font-weight:700;color:#38bdf8;font-size:13px;margin-bottom:4px">⚡ 1. الوضع المزدوج (راوترين)</div>
+        <div style="font-size:11.5px;color:#94a3b8;line-height:1.5">فودافون = البورتال الرئيسي + PPPoE، وراوتر WE = خزنة Vault + Bridge + Watchdog.</div>
+      </div>
+      <div id="topo_qcard_single" onclick="selectQuickTopologyMode('single-direct')" style="cursor:pointer;padding:10px;border-radius:10px;background:#0f172a;border:1px solid #334155">
+        <div style="font-weight:700;color:#34d399;font-size:13px;margin-bottom:4px">🔀 2. راوتر واحد مباشر (Single)</div>
+        <div style="font-size:11.5px;color:#94a3b8;line-height:1.5">تشغيل البورتال والإنترنت على راوتر واحد فقط (مثل WE بوضع 96MB المضغوط) وتحويل الآخر لـ AP.</div>
+      </div>
+      <div id="topo_qcard_down" onclick="selectQuickTopologyMode('downstream-router')" style="cursor:pointer;padding:10px;border-radius:10px;background:#0f172a;border:1px solid #334155">
+        <div style="font-weight:700;color:#fbbf24;font-size:13px;margin-bottom:4px">🌐 3. راوتر خلفي (Downstream)</div>
+        <div style="font-size:11.5px;color:#94a3b8;line-height:1.5">بوابة DOCARA خلف راوتر إنترنت علوي برينج مختلف (مثلاً 192.168.1.1 ← 10.0.0.1).</div>
+      </div>
+    </div>
+
+    <div id="topo_mode_switcher_box" style="padding:12px;border-radius:10px;background:#0b1220;border:1px solid #38bdf855;margin-bottom:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <div style="font-weight:700;font-size:13.5px;color:#e2e8f0">🛠️ إعداد التبديل المختار</div>
+        <button type="button" class="b-gray" id="btn_topo_sw_fill" style="padding:4px 10px;font-size:11px" onclick="fillSwitchTargetFromProbe()">📋 تعبئة من آخر فحص</button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-bottom:10px">
+        <div>
+          <label for="topo_sw_mode" style="font-size:12px;color:#94a3b8">الوضع المطلوب</label>
+          <select id="topo_sw_mode" onchange="updateTopologySwitchUI()">
+            <option value="dual-router">الوضع المزدوج (راوترين: Portal + Vault)</option>
+            <option value="single-direct">راوتر واحد مباشر (Single Direct)</option>
+            <option value="downstream-router">راوتر خلفي (Downstream Router)</option>
+          </select>
+        </div>
+        <div>
+          <label for="topo_sw_scope" style="font-size:12px;color:#94a3b8">أين سيُنفَّذ البورتال؟</label>
+          <select id="topo_sw_scope" onchange="updateTopologySwitchUI()">
+            <option value="local">على الراوتر الحالي (تبديل موضعي)</option>
+            <option value="remote_migrate">نقل إلى راوتر آخر (ترحيل عبر Telnet)</option>
+          </select>
+        </div>
+        <div>
+          <label for="topo_sw_mem" style="font-size:12px;color:#94a3b8">إدارة الذاكرة (RAM)</label>
+          <select id="topo_sw_mem">
+            <option value="auto">تلقائي ذكي حسب رام الراوتر (موصى به)</option>
+            <option value="standard">قياسي كامل (رام 128MB فأكثر)</option>
+            <option value="compact-96m">مضغوط للرام 96MB (مثل WE F670L)</option>
+          </select>
+        </div>
+        <div>
+          <label for="topo_sw_new_ip" style="font-size:12px;color:#94a3b8">عنوان IP للبورتال بعد التبديل</label>
+          <input type="text" id="topo_sw_new_ip" class="ltr" placeholder="10.0.0.1 أو 10.0.0.2" autocomplete="off">
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px;margin-bottom:10px">
+        <div id="topo_sw_vault_wrap">
+          <label for="topo_sw_vault_url" style="font-size:12px;color:#94a3b8">رابط خزنة Vault (للوضع المزدوج)</label>
+          <input type="text" id="topo_sw_vault_url" class="ltr" placeholder="http://10.0.0.2:9090" autocomplete="off">
+        </div>
+        <div id="topo_sw_usb_wrap" style="display:none">
+          <label for="topo_sw_usb" style="font-size:12px;color:#94a3b8">مسار فلاشة USB على الهدف</label>
+          <input type="text" id="topo_sw_usb" class="ltr" value="/mnt/usb1_1_1" placeholder="/mnt/usb1_1_1" autocomplete="off">
+        </div>
+        <div id="topo_sw_upstream_wrap" style="display:none">
+          <label for="topo_sw_upstream_ip" style="font-size:12px;color:#94a3b8">IP راوتر الإنترنت العلوي (لفحص التعارض)</label>
+          <input type="text" id="topo_sw_upstream_ip" class="ltr" placeholder="مثال: 192.168.1.1" autocomplete="off">
+        </div>
+        <div id="topo_sw_remote_ip_wrap" style="display:none">
+          <label for="topo_sw_target_ip" style="font-size:12px;color:#94a3b8">IP الراوتر المستهدف للنقل (Telnet)</label>
+          <input type="text" id="topo_sw_target_ip" class="ltr" placeholder="مثال: 10.0.0.2" autocomplete="off">
+        </div>
+      </div>
+
+      <div id="topo_sw_telnet_creds" style="display:none;padding:8px 10px;border-radius:8px;background:#1e293b88;border:1px solid #334155;margin-bottom:8px">
+        <div class="hint" style="margin-bottom:6px">بيانات Telnet للراوتر الآخر (تُستخدم مؤقتاً في الذاكرة فقط بدون حفظ):</div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px">
+          <div><label style="font-size:11px;color:#94a3b8">مستخدم Telnet</label><input type="text" id="topo_sw_user_mirror" class="ltr" value="admin" oninput="syncTopoTelnetFields(true)" autocomplete="off"></div>
+          <div><label style="font-size:11px;color:#94a3b8">كلمة مرور Telnet</label><input type="password" id="topo_sw_pass_mirror" class="ltr" placeholder="كلمة مرور Telnet" oninput="syncTopoTelnetFields(true)" autocomplete="off"></div>
+        </div>
+      </div>
+
+      <div id="topo_sw_remote_opts" style="display:none;padding:8px 10px;border-radius:8px;background:#1e293b66;border:1px solid #334155;margin-bottom:10px">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:6px;font-size:12px;color:#e2e8f0">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer"><input type="checkbox" id="topo_sw_demote_old" checked style="width:auto"> إيقاف وتنظيف البورتال القديم بعد نجاح <b class="ltr">/healthz</b></label>
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer"><input type="checkbox" id="topo_sw_disable_old_dhcp" checked style="width:auto"> تعطيل DHCP على الراوتر القديم (تحويله لـ AP)</label>
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:#fde68a"><input type="checkbox" id="topo_sw_stop_target_vault" checked style="width:auto"> إيقاف <b class="ltr">Vault + watchdog</b> مؤقتاً على الهدف</label>
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:#7dd3fc"><input type="checkbox" id="topo_sw_swap_ip" checked onchange="onTopoSwapIPToggle()" style="width:auto"> 🔄 تبادل عناوين IP تلقائياً (تثبيت البورتال على <b class="ltr">10.0.0.1</b> بدون تصادم)</label>
+        </div>
+      </div>
+
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#a7f3d0;font-size:12.5px;margin-bottom:10px;padding:7px 10px;border-radius:8px;background:#064e3b33;border:1px solid #10b98144">
+        <input type="checkbox" id="topo_sw_apply_wan" onchange="updateTopologySwitchUI()" style="width:auto">
+        <span>🌐 نقل إعدادات خط الإنترنت (<b class="ltr">PPPoE / VLAN / 802.1p / Bridge Port Binding</b>) المحفوظة تلقائياً مع التبديل</span>
+      </label>
+
+      <div class="row-btns" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">
+        <button type="button" class="b-blue" id="btn_topo_sw_preview" onclick="previewTopologySwitch()">🔎 معاينة خطة التبديل (خطوة 1 — آمن بدون تعديل)</button>
+        <span id="topo_sw_status" class="hint" style="align-self:center;margin:0"></span>
+      </div>
+      <div id="topo_sw_plan_box" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:#020617;border:1px solid #475569"></div>
+      <div id="topo_sw_verify_box" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:#052e1655;border:1px solid #22c55e66"></div>
+    </div>
+
+    <details id="topo_wan_details" style="margin-bottom:10px;padding:10px 12px;border-radius:10px;background:#0f172a;border:1px solid #334155">
+      <summary style="cursor:pointer;font-weight:700;font-size:13px;color:#34d399;outline:none">🌐 إعدادات خط الإنترنت والـ Bridge المحفوظة للتبديل (PPPoE / VLAN / 802.1p / Port Binding)</summary>
+      <div style="margin-top:10px">
+        <div class="hint" style="margin-bottom:8px">
+          احفظ بيانات <b class="ltr">PPPoE</b> والـ <b class="ltr">VLAN / 802.1p</b> وبورت الـ <b class="ltr">Bridge</b> هنا مرة واحدة (تُحفظ في <b class="ltr">config.json</b> وتُمسح تلقائياً عند تصدير <b class="ltr">config_clean.json</b>) لاستخدامها بضغطة زر عند التبديل بين WE وفودافون.
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:8px;margin-bottom:8px">
+          <div>
+            <label for="topo_wan_user" style="font-size:12px;color:#94a3b8">اسم مستخدم PPPoE</label>
+            <input type="text" id="topo_wan_user" class="ltr" placeholder="12345678@isp.example" autocomplete="off">
+          </div>
+          <div>
+            <label for="topo_wan_pass" style="font-size:12px;color:#94a3b8">كلمة مرور PPPoE</label>
+            <div class="pw-row">
+              <input type="password" id="topo_wan_pass" class="ltr" placeholder="اتركه فارغاً للإبقاء على المحفوظ" autocomplete="off">
+              <button type="button" class="pw-btn" onclick="togglePw('topo_wan_pass',this)">👁️</button>
+            </div>
+          </div>
+          <div>
+            <label for="topo_wan_mtu" style="font-size:12px;color:#94a3b8">MTU</label>
+            <input type="number" id="topo_wan_mtu" class="ltr" value="1492" min="576" max="1500">
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:8px;padding:8px;border-radius:8px;background:#1e293b66">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:12px"><input type="checkbox" id="topo_wan_vlan_en" checked style="width:auto"> تفعيل VLAN للـ PPPoE</label>
+          <div><label for="topo_wan_vlan_id" style="font-size:11px;color:#94a3b8">PPPoE VLAN ID</label><input type="number" id="topo_wan_vlan_id" class="ltr" value="10" min="1" max="4094"></div>
+          <div>
+            <label for="topo_wan_vlan_prio" style="font-size:11px;color:#94a3b8">PPPoE 802.1p</label>
+            <select id="topo_wan_vlan_prio" class="ltr"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select>
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:12px"><input type="checkbox" id="topo_wan_bind_all" checked style="width:auto"> ربط كل البورتات عند PPPoE</label>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;padding:8px;border-radius:8px;background:#1e293b66">
+          <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;font-size:12px"><input type="checkbox" id="topo_wan_br_vlan_en" checked style="width:auto"> تفعيل VLAN للـ Bridge</label>
+          <div><label for="topo_wan_br_vlan_id" style="font-size:11px;color:#94a3b8">Bridge VLAN ID</label><input type="number" id="topo_wan_br_vlan_id" class="ltr" value="10" min="1" max="4094"></div>
+          <div>
+            <label for="topo_wan_br_vlan_prio" style="font-size:11px;color:#94a3b8">Bridge 802.1p</label>
+            <select id="topo_wan_br_vlan_prio" class="ltr"><option value="0">0</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select>
+          </div>
+          <div>
+            <label for="topo_wan_br_port" style="font-size:11px;color:#94a3b8">بورت Bridge على WE</label>
+            <select id="topo_wan_br_port" class="ltr"><option value="1">LAN1 (BRPORT2)</option><option value="2">LAN2 (BRPORT3)</option><option value="3">LAN3 (BRPORT4)</option><option value="4">LAN4 (BRPORT5)</option></select>
+          </div>
+        </div>
+        <div class="row-btns" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">
+          <button type="button" class="b-green" id="btn_topo_wan_save" onclick="saveTopologyWANProfile()">💾 حفظ إعدادات PPPoE / Bridge</button>
+          <span id="topo_wan_pass_badge" class="hint" style="align-self:center;margin:0"></span>
+        </div>
+      </div>
+    </details>
+
+    <details id="topo_adv_details" style="padding:10px 12px;border-radius:10px;background:#0f172a;border:1px solid #334155">
+      <summary style="cursor:pointer;font-weight:700;font-size:13px;color:#93c5fd;outline:none">🔬 أدوات متقدمة: رادار الشبكة (ARP)، الفحص العميق عبر Telnet، العُقد المربوطة، وتحويل AP نقي</summary>
+      <div style="margin-top:10px">
+        <div class="row-btns" style="justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <button type="button" class="b-blue" id="btn_topo_scan" onclick="scanTopologyPeers()">📡 مسح الشبكة الآن (LAN Radar)</button>
+          <button type="button" class="b-green" id="btn_topo_local" onclick="probeTopologyNode(true)">🔍 فحص الراوتر المحلي</button>
+        </div>
+
+        <div id="topo_peers_wrap" style="display:none;overflow-x:auto;margin-bottom:12px;border:1px solid #334155;border-radius:8px;background:#020617">
+          <table style="width:100%;border-collapse:collapse;font-size:12px">
+            <thead>
+              <tr style="background:#1e293b;color:#94a3b8;text-align:right">
+                <th style="padding:7px 8px">IP</th>
+                <th style="padding:7px 8px">الجهاز / MAC</th>
+                <th style="padding:7px 8px">الدور المكتشف</th>
+                <th style="padding:7px 8px">المنافذ</th>
+                <th style="padding:7px 8px">إجراء</th>
+              </tr>
+            </thead>
+            <tbody id="topo_peers_body"></tbody>
+          </table>
+        </div>
+
+        <div style="padding:10px;border-radius:8px;background:#020617;border:1px solid #334155;margin-bottom:10px">
+          <div style="font-weight:700;font-size:12.5px;color:#e2e8f0;margin-bottom:8px">🔬 فحص عميق لراوتر عبر Telnet (قراءة فقط — لا تُحفظ كلمة المرور)</div>
+          <div class="form-grid" style="margin-bottom:8px">
+            <div><label for="topo_ip" style="font-size:12px;color:#94a3b8">عنوان IP الخاص</label><input type="text" id="topo_ip" class="ltr" value="10.0.0.2" placeholder="10.0.0.2" autocomplete="off"></div>
+            <div><label for="topo_port" style="font-size:12px;color:#94a3b8">منفذ Telnet</label><input type="number" id="topo_port" class="ltr" value="23" min="1" max="65535"></div>
+            <div><label for="topo_user" style="font-size:12px;color:#94a3b8">مستخدم Telnet</label><input type="text" id="topo_user" class="ltr" value="admin" oninput="syncTopoTelnetFields(false)" autocomplete="off"></div>
+            <div><label for="topo_pass" style="font-size:12px;color:#94a3b8">كلمة مرور Telnet</label><input type="password" id="topo_pass" class="ltr" placeholder="تُستخدم مؤقتاً فقط" oninput="syncTopoTelnetFields(false)" autocomplete="off"></div>
+          </div>
+          <div class="row-btns" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">
+            <button type="button" class="b-purple" id="btn_topo_probe" onclick="probeTopologyNode(false)">🔬 بدء الفحص العميق (قراءة فقط)</button>
+            <span id="topo_probe_status" class="hint" style="align-self:center;margin:0"></span>
+          </div>
+        </div>
+
+        <div id="topo_report_box" style="display:none;padding:12px;border-radius:8px;background:#020617;border:1px solid #38bdf855;margin-bottom:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div id="topo_rep_title" style="font-weight:700;font-size:14px;color:#38bdf8">تقرير الفحص الهندسي</div>
+            <div id="topo_rep_rec"></div>
+          </div>
+          <div class="form-grid" style="margin-bottom:10px">
+            <div class="stat" style="margin:0"><div class="k">الشركة / الموديل / المعالج</div><div class="v" id="topo_rep_cpu" style="font-size:12px">-</div></div>
+            <div class="stat" style="margin:0"><div class="k">المعمارية / الثنائي المطلوب</div><div class="v" id="topo_rep_arch" style="font-size:12px">-</div></div>
+            <div class="stat" style="margin:0"><div class="k">الرام / بروفايل الذاكرة</div><div class="v" id="topo_rep_ram" style="font-size:12px">-</div></div>
+            <div class="stat" style="margin:0"><div class="k">الصلاحيات / الاستمرارية</div><div class="v" id="topo_rep_persist" style="font-size:12px">-</div></div>
+          </div>
+          <div id="topo_rep_caps" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px"></div>
+          <div class="form-grid" style="margin-bottom:8px">
+            <div class="stat" style="margin:0"><div class="k">بورتال رئيسي</div><div class="v" id="topo_rep_v_portal" style="font-size:12px">-</div></div>
+            <div class="stat" style="margin:0"><div class="k">خزنة Vault + Watchdog</div><div class="v" id="topo_rep_v_vault" style="font-size:12px">-</div></div>
+            <div class="stat" style="margin:0"><div class="k">Access Point نقي</div><div class="v" id="topo_rep_v_ap" style="font-size:12px">-</div></div>
+          </div>
+          <div id="topo_rep_blockers" class="hint" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:#7f1d1d44;border:1px solid #ef444466;color:#fecaca"></div>
+          <div id="topo_rep_warnings" class="hint" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:#78350f33;border:1px solid #f59e0b55;color:#fde68a"></div>
+          <div id="topo_rep_steps" class="hint" style="display:none;margin-top:8px;padding:8px 10px;border-radius:8px;background:#0f172a;border:1px solid #334155;color:#cbd5e1"></div>
+
+          <div id="topo_stage2_actions" style="display:none;margin-top:12px;padding-top:10px;border-top:1px solid #1e293b">
+            <div style="padding:10px;border-radius:8px;background:#0f172a;border:1px solid #334155;margin-bottom:10px">
+              <div style="font-weight:700;font-size:13px;color:#34d399;margin-bottom:8px">🔗 ربط الراوتر بالنظام (Smart Pairing)</div>
+              <div class="form-grid" style="margin-bottom:8px">
+                <div><label for="topo_pair_name" style="font-size:12px;color:#94a3b8">الاسم التعريفي</label><input type="text" id="topo_pair_name" placeholder="مثال: WE Vault أو AP الدور الثاني" autocomplete="off"></div>
+                <div>
+                  <label for="topo_pair_role" style="font-size:12px;color:#94a3b8">الدور</label>
+                  <select id="topo_pair_role">
+                    <option value="managed_ap">Access Point مُدار (Managed AP)</option>
+                    <option value="vault">خزنة Vault + Watchdog</option>
+                    <option value="standby_portal">بورتال احتياطي (Standby Portal)</option>
+                  </select>
+                </div>
+              </div>
+              <button type="button" class="b-green" id="btn_topo_pair" onclick="pairProbedTopologyNode()">🔗 حفظ وربط الراوتر بالنظام</button>
+            </div>
+
+            <div style="padding:10px;border-radius:8px;background:#1c191788;border:1px solid #f59e0b55">
+              <div style="font-weight:700;font-size:13px;color:#fbbf24;margin-bottom:6px">🛡️ تحويل إلى Access Point نقي (Pure AP Demotion)</div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:6px;margin-bottom:8px;font-size:12px;color:#e2e8f0">
+                <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer"><input type="checkbox" id="topo_ap_stop_portal" checked style="width:auto"> إيقاف <b class="ltr">docara_portal</b></label>
+                <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer"><input type="checkbox" id="topo_ap_clean_fw" checked style="width:auto"> تنظيف سلاسل <b class="ltr">DOCARA_*</b></label>
+                <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer"><input type="checkbox" id="topo_ap_disable_dhcp" checked style="width:auto"> تعطيل DHCP المصنعي</label>
+                <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer"><input type="checkbox" id="topo_ap_save_node" checked style="width:auto"> الحفظ كـ <b class="ltr">Managed AP</b></label>
+                <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:#fde68a"><input type="checkbox" id="topo_ap_stop_vault" style="width:auto"> إيقاف <b class="ltr">docara_vault</b></label>
+                <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer;color:#fde68a"><input type="checkbox" id="topo_ap_clean_boot" style="width:auto"> إزالة خدمة إقلاع البورتال</label>
+              </div>
+              <div class="row-btns" style="justify-content:flex-start;flex-wrap:wrap;gap:8px">
+                <button type="button" class="b-amber" id="btn_topo_ap_preview" onclick="previewAPDemotion()">🛡️ معاينة خطة التحويل (Dry-Run)</button>
+                <span id="topo_ap_status" class="hint" style="align-self:center;margin:0"></span>
+              </div>
+              <div id="topo_ap_plan_box" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:#0f172a;border:1px solid #475569"></div>
+              <div id="topo_ap_verify_box" style="display:none;margin-top:10px;padding:10px;border-radius:8px;background:#052e1655;border:1px solid #22c55e66"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="topo_paired_box" style="padding:10px;border-radius:8px;background:#020617;border:1px solid #334155">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+            <div style="font-weight:700;font-size:13px;color:#34d399">🔗 العُقد المربوطة بالنظام (Paired Nodes)</div>
+            <button type="button" class="b-gray" id="btn_topo_nodes_refresh" style="padding:4px 10px;font-size:11px" onclick="loadPairedTopologyNodes(false)">🔄 تحديث العُقد المربوطة</button>
+          </div>
+          <div id="topo_paired_empty" class="hint" style="margin:0">لا توجد عُقد مربوطة حالياً.</div>
+          <div id="topo_paired_table_wrap" style="display:none;overflow-x:auto;border:1px solid #1e293b;border-radius:8px">
+            <table style="width:100%;border-collapse:collapse;font-size:12px">
+              <thead>
+                <tr style="background:#1e293b;color:#94a3b8;text-align:right">
+                  <th style="padding:7px 8px">IP</th>
+                  <th style="padding:7px 8px">الاسم / الموديل</th>
+                  <th style="padding:7px 8px">الدور</th>
+                  <th style="padding:7px 8px">المواصفات</th>
+                  <th style="padding:7px 8px">الحالة</th>
+                  <th style="padding:7px 8px">إجراء</th>
+                </tr>
+              </thead>
+              <tbody id="topo_paired_body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </details>
+  </div>
   <div class="sec-box">
     <h3 style="margin:0 0 6px;color:#fbbf24">🔄 إعادة تشغيل الراوترين (Smart Reboot Control)</h3>
     <div class="hint" style="margin-bottom:10px">

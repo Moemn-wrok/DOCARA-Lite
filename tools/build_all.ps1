@@ -15,42 +15,56 @@ $Targets = @(
     @{ Name="mipsle"; GOOS="linux"; GOARCH="mipsle"; GOARM="";  GOMIPS="softfloat" }
 )
 
-Write-Host "=== Building DOCARA-Lite v7.8.0-public (Zero-Dependency Go Binaries) ===" -ForegroundColor Cyan
+Write-Host "=== Building DOCARA-Lite v7.9.0-public (Zero-Dependency Go Binaries) ===" -ForegroundColor Cyan
 
-foreach ($t in $Targets) {
-    $env:CGO_ENABLED = "0"
-    $env:GOOS   = $t.GOOS
-    $env:GOARCH = $t.GOARCH
-    if ($t.GOARM)  { $env:GOARM  = $t.GOARM }  else { Remove-Item Env:GOARM  -ErrorAction SilentlyContinue }
-    if ($t.GOMIPS) { $env:GOMIPS = $t.GOMIPS } else { Remove-Item Env:GOMIPS -ErrorAction SilentlyContinue }
+$SavedEnv = @{}
+foreach ($k in @("CGO_ENABLED", "GOOS", "GOARCH", "GOARM", "GOMIPS")) {
+    $SavedEnv[$k] = [System.Environment]::GetEnvironmentVariable($k, "Process")
+}
+try {
+    foreach ($t in $Targets) {
+        $env:CGO_ENABLED = "0"
+        $env:GOOS   = $t.GOOS
+        $env:GOARCH = $t.GOARCH
+        if ($t.GOARM)  { $env:GOARM  = $t.GOARM }  else { Remove-Item Env:GOARM  -ErrorAction SilentlyContinue }
+        if ($t.GOMIPS) { $env:GOMIPS = $t.GOMIPS } else { Remove-Item Env:GOMIPS -ErrorAction SilentlyContinue }
 
-    Write-Host (" -> Building target: {0} ({1}/{2})..." -f $t.Name, $t.GOOS, $t.GOARCH) -ForegroundColor Yellow
+        Write-Host (" -> Building target: {0} ({1}/{2})..." -f $t.Name, $t.GOOS, $t.GOARCH) -ForegroundColor Yellow
 
-    Push-Location (Join-Path $Root "portal")
-    try {
-        go build -trimpath -ldflags="-s -w" -o (Join-Path $Dist ("docara_portal_" + $t.Name)) .
-        if ($LASTEXITCODE -ne 0) {
-            throw "go build failed for docara_portal_$($t.Name) (exit code $LASTEXITCODE)"
+        Push-Location (Join-Path $Root "portal")
+        try {
+            go build -trimpath -ldflags="-s -w" -o (Join-Path $Dist ("docara_portal_" + $t.Name)) .
+            if ($LASTEXITCODE -ne 0) {
+                throw "go build failed for docara_portal_$($t.Name) (exit code $LASTEXITCODE)"
+            }
+        } finally {
+            Pop-Location
         }
-    } finally {
-        Pop-Location
+
+        Push-Location (Join-Path $Root "vault")
+        try {
+            go build -trimpath -ldflags="-s -w" -o (Join-Path $Dist ("docara_vault_" + $t.Name)) .
+            if ($LASTEXITCODE -ne 0) {
+                throw "go build failed for docara_vault_$($t.Name) (exit code $LASTEXITCODE)"
+            }
+        } finally {
+            Pop-Location
+        }
     }
-
-    Push-Location (Join-Path $Root "vault")
-    try {
-        go build -trimpath -ldflags="-s -w" -o (Join-Path $Dist ("docara_vault_" + $t.Name)) .
-        if ($LASTEXITCODE -ne 0) {
-            throw "go build failed for docara_vault_$($t.Name) (exit code $LASTEXITCODE)"
+} finally {
+    foreach ($k in $SavedEnv.Keys) {
+        if ($null -eq $SavedEnv[$k]) {
+            Remove-Item ("Env:" + $k) -ErrorAction SilentlyContinue
+        } else {
+            Set-Item ("Env:" + $k) $SavedEnv[$k]
         }
-    } finally {
-        Pop-Location
     }
 }
 
 # Generate SHA256SUMS.txt (UTF-8 without BOM, LF line endings for Linux sha256sum -c)
 $SumFile = Join-Path $Dist "SHA256SUMS.txt"
 $Lines = @()
-Get-ChildItem -Path $Dist -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
+Get-ChildItem -Path $Dist -File | Where-Object { $_.Name -like "docara_*" } | Sort-Object Name | ForEach-Object {
     $h = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLower()
     $Lines += "$h  $($_.Name)"
 }

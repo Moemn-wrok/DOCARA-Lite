@@ -1084,6 +1084,1015 @@ async function uninstallPersistence(){
     if(d && d.persistence) renderPersistence(d.persistence);
   } finally { persistBusy = false; }
 }
+var topoBusy = false;
+var lastTopoPeers = [];
+var lastTopoRouterIP = '';
+var lastTopoVaultURL = '';
+var lastProbedProfile = null;
+var lastPairedNodes = [];
+var lastAPDemotionPlan = null;
+function topoLtr(s){
+  return '<bdi dir="ltr" style="unicode-bidi:isolate">' + escHtml(s) + '</bdi>';
+}
+function topoRolePill(role){
+  if(role === 'local_portal') return '<span class="pill-on">البورتال الحالي</span>';
+  if(role === 'paired_vault') return '<span class="pill-on">خزنة Vault</span>';
+  if(role === 'paired_ap') return '<span class="pill-on">AP مُدار ✓</span>';
+  if(role === 'standby_portal') return '<span class="pill-warn">بورتال احتياطي</span>';
+  if(role === 'candidate_router') return '<span class="pill-warn">راوتر مرشّح (Telnet)</span>';
+  return '<span class="pill-off">جهاز شبكة</span>';
+}
+function topoPairedRolePill(role){
+  if(role === 'vault') return '<span class="pill-on">خزنة Vault</span>';
+  if(role === 'managed_ap') return '<span class="pill-on">Access Point مُدار</span>';
+  if(role === 'standby_portal') return '<span class="pill-warn">بورتال احتياطي</span>';
+  return '<span class="pill-off">' + escHtml(role || '-') + '</span>';
+}
+function topoRecBadge(role){
+  if(role === 'primary_portal') return '<span class="pill-on">التوصية: بورتال رئيسي ✓</span>';
+  if(role === 'vault_watchdog') return '<span class="pill-on">التوصية: خزنة Vault + Watchdog ✓</span>';
+  if(role === 'managed_ap') return '<span class="pill-warn">التوصية: Access Point نقي</span>';
+  return '<span class="pill-err">غير مدعوم</span>';
+}
+function topoCapChip(label, ok){
+  var cls = ok ? 'pill-on' : 'pill-off';
+  return '<span class="' + cls + '" style="font-size:11px;display:inline-flex;align-items:center;gap:4px">' + topoLtr(label) + '<span>' + (ok ? '✓' : '✕') + '</span></span>';
+}
+function getLocalTopoIP(){
+  if(lastTopoRouterIP) return lastTopoRouterIP;
+  if(lastData && lastData.router_ip) return lastData.router_ip;
+  return '10.0.0.1';
+}
+async function topoPostJSON(url, payload){
+  var r = await fetch(url, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    cache: 'no-store',
+    body: JSON.stringify(payload || {})
+  });
+  if(r.status === 401){
+    window.location.href = '/admin/login';
+    return {status: 401, ok: false, data: null};
+  }
+  var d = null;
+  try{ d = await r.json(); }catch(e){ d = {error: 'استجابة غير متوقعة من السيرفر (HTTP ' + r.status + ')'}; }
+  return {status: r.status, ok: r.ok, data: d};
+}
+function renderPairedNodes(nodes){
+  var list = Array.isArray(nodes) ? nodes : [];
+  lastPairedNodes = list;
+  var emptyEl = document.getElementById('topo_paired_empty');
+  var wrapEl = document.getElementById('topo_paired_table_wrap');
+  var bodyEl = document.getElementById('topo_paired_body');
+  if(!emptyEl || !wrapEl || !bodyEl) return;
+  if(!list.length){
+    emptyEl.style.display = '';
+    wrapEl.style.display = 'none';
+    bodyEl.innerHTML = '';
+    return;
+  }
+  emptyEl.style.display = 'none';
+  wrapEl.style.display = '';
+  var rows = [];
+  for(var i = 0; i < list.length; i++){
+    var n = list[i];
+    var subName = '';
+    if(n.vendor || n.model){ subName += '<div dir="ltr" style="font-size:11px;color:#94a3b8">' + escHtml((n.vendor || '') + (n.model ? (' | ' + n.model) : '')) + '</div>'; }
+    if(n.mac){ subName += '<div dir="ltr" style="font-size:11px;color:#64748b">' + escHtml(n.mac) + '</div>'; }
+    var specsParts = [];
+    if(n.binary_target) specsParts.push(n.binary_target);
+    if(n.ram_total_mb) specsParts.push(n.ram_total_mb + ' MB');
+    if(n.tier) specsParts.push('Tier ' + n.tier);
+    var specsStr = specsParts.length ? specsParts.join(' | ') : '-';
+    var stHtml = '<div>' + escHtml(n.last_status || 'مربوط ✓') + '</div>' +
+      (n.paired_at ? ('<div dir="ltr" style="font-size:10px;color:#64748b">' + escHtml(n.paired_at) + '</div>') : '');
+    rows.push(
+      '<tr style="border-top:1px solid #1e293b">' +
+        '<td class="ltr" style="padding:7px 8px;font-weight:700;color:#e2e8f0">' + escHtml(n.ip || '-') + '</td>' +
+        '<td style="padding:7px 8px"><div style="font-weight:700">' + escHtml(n.name || '-') + '</div>' + subName + '</td>' +
+        '<td style="padding:7px 8px">' + topoPairedRolePill(n.role) + '</td>' +
+        '<td class="ltr" style="padding:7px 8px;color:#cbd5e1">' + escHtml(specsStr) + '</td>' +
+        '<td style="padding:7px 8px">' + stHtml + '</td>' +
+        '<td style="padding:7px 8px;white-space:nowrap">' +
+          '<button type="button" class="b-blue" style="padding:4px 8px;font-size:11px;margin-left:4px" onclick="selectPairedNodeForProbe(' + i + ')">🔬 فحص</button>' +
+          '<button type="button" class="b-red" style="padding:4px 8px;font-size:11px" onclick="unpairTopologyNode(' + i + ')">🗑️ فك الربط</button>' +
+        '</td>' +
+      '</tr>'
+    );
+  }
+  bodyEl.innerHTML = rows.join('');
+}
+async function loadPairedTopologyNodes(silent){
+  try{
+    var r = await fetch('/admin/api/topology/nodes', {cache:'no-store'});
+    if(r.status === 401){
+      if(!silent) window.location.href = '/admin/login';
+      return;
+    }
+    var d = await r.json();
+    if(d && d.ok){
+      renderPairedNodes(d.paired_nodes || []);
+      if(!silent) toast('تم تحديث قائمة العُقد المربوطة (' + ((d.paired_nodes && d.paired_nodes.length) || 0) + ') ✓', false);
+    } else if(!silent){
+      toast((d && d.error) || 'تعذّر تحميل العُقد المربوطة', true);
+    }
+  }catch(e){
+    if(!silent) toast('فشل الاتصال أثناء تحميل العُقد المربوطة', true);
+  }
+}
+function selectPairedNodeForProbe(idx){
+  var n = lastPairedNodes[idx];
+  if(!n) return;
+  var ipEl = document.getElementById('topo_ip');
+  var ptEl = document.getElementById('topo_port');
+  var pwEl = document.getElementById('topo_pass');
+  if(ipEl) ipEl.value = n.ip || '';
+  if(ptEl) ptEl.value = '23';
+  if(pwEl) pwEl.focus();
+  toast('تم تحديد العقدة المربوطة ' + (n.ip || '') + ' — أدخل كلمة مرور Telnet للفحص أو التحويل.', false);
+}
+async function unpairTopologyNode(idx){
+  if(topoBusy) return;
+  var n = lastPairedNodes[idx];
+  if(!n || !n.ip) return;
+  if(!confirm('تأكيد فك ربط العقدة ' + (n.name || n.ip) + ' (' + n.ip + ') من config.json؟\nملاحظة: فك الربط لا يغيّر إعدادات الراوتر نفسه.')) return;
+  topoBusy = true;
+  try{
+    var res = await topoPostJSON('/admin/api/topology/nodes/unpair', {ip: n.ip});
+    if(res.ok && res.data && res.data.ok){
+      renderPairedNodes(res.data.paired_nodes || []);
+      toast('تم فك ربط ' + n.ip + ' وحفظ الإعدادات ✓', false);
+    } else {
+      toast((res.data && res.data.error) || 'تعذّر فك ربط العقدة', true);
+    }
+  } finally { topoBusy = false; }
+}
+async function pairProbedTopologyNode(){
+  if(topoBusy) return;
+  var np = lastProbedProfile;
+  if(!np || !np.ip){ toast('افحص راوتراً عبر Telnet أولاً قبل الربط.', true); return; }
+  if(np.is_local){ toast('لا يمكن ربط راوتر البورتال المحلي كعقدة خارجية.', true); return; }
+  var nameVal = (document.getElementById('topo_pair_name') && document.getElementById('topo_pair_name').value || '').trim();
+  var roleVal = (document.getElementById('topo_pair_role') && document.getElementById('topo_pair_role').value) || 'managed_ap';
+  var macVal = '';
+  for(var i = 0; i < lastTopoPeers.length; i++){
+    if(lastTopoPeers[i].ip === np.ip && lastTopoPeers[i].mac){ macVal = lastTopoPeers[i].mac; break; }
+  }
+  var payload = {
+    ip: np.ip,
+    mac: macVal,
+    name: nameVal,
+    role: roleVal,
+    vendor: np.vendor || '',
+    model: np.model || '',
+    binary_target: np.binary_target || '',
+    tier: (np.persistence && np.persistence.tier) || 0,
+    ram_total_mb: np.ram_total_mb || 0,
+    last_status: 'مربوط ومفحوص عبر Telnet ✓'
+  };
+  topoBusy = true;
+  var btn = document.getElementById('btn_topo_pair');
+  if(btn) btn.disabled = true;
+  try{
+    var res = await topoPostJSON('/admin/api/topology/nodes/pair', payload);
+    if(res.ok && res.data && res.data.ok){
+      renderPairedNodes(res.data.paired_nodes || []);
+      toast('تم ربط ' + np.ip + ' بالنظام وحفظه في config.json ✓', false);
+    } else {
+      toast((res.data && res.data.error) || 'تعذّر ربط العقدة', true);
+    }
+  } finally {
+    topoBusy = false;
+    if(btn) btn.disabled = false;
+  }
+}
+function collectAPDemotionPayload(dryRun, confirmFlag){
+  var ipVal = (document.getElementById('topo_ip') && document.getElementById('topo_ip').value || '').trim();
+  if(!ipVal && lastProbedProfile && lastProbedProfile.ip) ipVal = lastProbedProfile.ip;
+  var portVal = parseInt((document.getElementById('topo_port') && document.getElementById('topo_port').value) || '23', 10) || 23;
+  var userVal = (document.getElementById('topo_user') && document.getElementById('topo_user').value) || '';
+  var passVal = (document.getElementById('topo_pass') && document.getElementById('topo_pass').value) || '';
+  var nameVal = (document.getElementById('topo_pair_name') && document.getElementById('topo_pair_name').value || '').trim();
+  var chk = function(id, def){ var el = document.getElementById(id); return el ? !!el.checked : def; };
+  return {
+    ip: ipVal,
+    port: portVal,
+    username: userVal,
+    password: passVal,
+    name: nameVal,
+    disable_dhcp: chk('topo_ap_disable_dhcp', true),
+    stop_portal: chk('topo_ap_stop_portal', true),
+    stop_vault: chk('topo_ap_stop_vault', false),
+    clean_firewall: chk('topo_ap_clean_fw', true),
+    remove_portal_boot: chk('topo_ap_clean_boot', false),
+    save_as_managed_ap: chk('topo_ap_save_node', true),
+    dry_run: !!dryRun,
+    confirm: !!confirmFlag
+  };
+}
+function renderAPDemotionPlan(plan){
+  var box = document.getElementById('topo_ap_plan_box');
+  if(!box || !plan) return;
+  lastAPDemotionPlan = plan;
+  box.style.display = '';
+  var html = [];
+  html.push('<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">' +
+    '<div style="font-weight:700;color:#e2e8f0;font-size:13px">📋 خطة التحويل المسبقة — ' + topoLtr(plan.target_ip || '-') + '</div>' +
+    '<div><span class="' + (plan.allowed ? 'pill-on' : 'pill-err') + '">' + (plan.allowed ? 'مسموح بالتنفيذ (Zero-Lockout ✓)' : 'محظور بواسطة Zero-Lockout ✕') + '</span> ' +
+    '<span class="pill-off" style="font-size:11px">' + topoLtr('adapter: ' + (plan.adapter || '-')) + '</span></div></div>');
+  if(plan.blockers && plan.blockers.length){
+    html.push('<div style="padding:8px;border-radius:6px;background:#7f1d1d44;border:1px solid #ef444466;color:#fecaca;margin-bottom:8px;font-size:12px">⛔ <b>موانع الأمان:</b><ul style="margin:4px 18px 0 0;padding:0;line-height:1.6">' +
+      plan.blockers.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('') + '</ul></div>');
+  }
+  if(plan.warnings && plan.warnings.length){
+    html.push('<div style="padding:8px;border-radius:6px;background:#78350f33;border:1px solid #f59e0b55;color:#fde68a;margin-bottom:8px;font-size:12px">⚠️ <b>تنبيهات:</b><ul style="margin:4px 18px 0 0;padding:0;line-height:1.6">' +
+      plan.warnings.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('') + '</ul></div>');
+  }
+  if(plan.actions_summary && plan.actions_summary.length){
+    html.push('<div style="font-size:12px;color:#cbd5e1;margin-bottom:8px"><b>الخطوات التي ستُنفّذ بالترتيب:</b><ol style="margin:4px 18px 0 0;padding:0;line-height:1.6">' +
+      plan.actions_summary.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('') + '</ol></div>');
+  }
+  if(plan.allowed){
+    html.push('<label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#fde68a;font-size:12px;margin:8px 0">' +
+      '<input type="checkbox" id="topo_ap_confirm" style="width:auto">' +
+      '<span>أقرّ بمراجعة خطة التحويل أعلاه وأوافق على تحويل ' + topoLtr(plan.target_ip || '') + ' إلى Access Point نقي الآن.</span></label>' +
+      '<button type="button" class="b-red" id="btn_topo_ap_exec" onclick="executeAPDemotion()">⚡ تنفيذ التحويل إلى Access Point نقي + تحقق حي</button>');
+  }
+  box.innerHTML = html.join('');
+}
+function renderAPDemotionVerify(v){
+  var box = document.getElementById('topo_ap_verify_box');
+  if(!box || !v) return;
+  box.style.display = '';
+  box.style.background = v.verified_clean ? '#052e1666' : '#78350f44';
+  box.style.borderColor = v.verified_clean ? '#22c55e77' : '#f59e0b77';
+  var details = Array.isArray(v.step_details) ? v.step_details : [];
+  var html = '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:6px">' +
+    '<div style="font-weight:700;font-size:13px;color:' + (v.verified_clean ? '#86efac' : '#fde68a') + '">' +
+    (v.verified_clean ? '✅ تم التحقق الحي بعد التحويل (Pure AP ✓)' : '⚠️ نتيجة التحقق الحي بعد التحويل') + '</div>' +
+    '<span class="pill-off" style="font-size:11px">' + topoLtr('adapter: ' + (v.adapter_used || '-')) + '</span></div>' +
+    '<div style="font-size:12px;color:#e2e8f0;margin-bottom:6px">' + escHtml(v.summary || '') + '</div>';
+  if(details.length){
+    html += '<ul style="margin:4px 18px 0 0;padding:0;font-size:12px;color:#cbd5e1;line-height:1.6">' +
+      details.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('') + '</ul>';
+  }
+  box.innerHTML = html;
+}
+async function previewAPDemotion(){
+  if(topoBusy) return;
+  var payload = collectAPDemotionPayload(true, false);
+  if(!payload.ip){ toast('حدد عنوان IP للراوتر المستهدف أولاً.', true); return; }
+  topoBusy = true;
+  var stEl = document.getElementById('topo_ap_status');
+  var btn = document.getElementById('btn_topo_ap_preview');
+  var vBox = document.getElementById('topo_ap_verify_box');
+  if(vBox) vBox.style.display = 'none';
+  if(btn) btn.disabled = true;
+  if(stEl) stEl.textContent = 'جاري فحص الهدف وبناء خطة التحويل الآمن...';
+  try{
+    var res = await topoPostJSON('/admin/api/topology/demote-ap', payload);
+    if(res.data && res.data.profile) renderTopologyProfile(res.data.profile);
+    if(res.data && res.data.plan){
+      renderAPDemotionPlan(res.data.plan);
+      if(stEl) stEl.textContent = res.data.plan.allowed ? 'الخطة جاهزة — راجعها وفعّل التأكيد للتنفيذ.' : 'تم الحظر بواسطة حارس Zero-Lockout.';
+      if(!res.data.plan.allowed) toast((res.data && res.data.error) || 'حارس Zero-Lockout منع التحويل', true);
+    } else {
+      if(stEl) stEl.textContent = 'تعذّرت المعاينة.';
+      toast((res.data && res.data.error) || 'تعذّر فحص الهدف للمعاينة', true);
+    }
+  } finally {
+    topoBusy = false;
+    if(btn) btn.disabled = false;
+  }
+}
+async function executeAPDemotion(){
+  if(topoBusy) return;
+  var cEl = document.getElementById('topo_ap_confirm');
+  if(!cEl || !cEl.checked){ toast('يجب تفعيل خانة التأكيد الصريح قبل تنفيذ التحويل.', true); return; }
+  var payload = collectAPDemotionPayload(false, true);
+  if(!payload.ip){ toast('عنوان IP للهدف مفقود.', true); return; }
+  if(!confirm('تأكيد نهائي: تحويل الراوتر ' + payload.ip + ' إلى Access Point نقي الآن وتنظيف الجدار الناري وتعطيل DHCP عليه؟')) return;
+  topoBusy = true;
+  var stEl = document.getElementById('topo_ap_status');
+  var btn = document.getElementById('btn_topo_ap_exec');
+  if(btn) btn.disabled = true;
+  if(stEl) stEl.textContent = 'جاري تنفيذ التحويل والتحقق الحي عبر Telnet...';
+  try{
+    var res = await topoPostJSON('/admin/api/topology/demote-ap', payload);
+    if(res.data && res.data.plan) renderAPDemotionPlan(res.data.plan);
+    if(res.data && res.data.verify) renderAPDemotionVerify(res.data.verify);
+    if(res.data && res.data.paired_nodes) renderPairedNodes(res.data.paired_nodes);
+    if(res.ok && res.data && res.data.ok){
+      var vOK = !!(res.data.verify && res.data.verify.verified_clean);
+      if(stEl) stEl.textContent = vOK ? 'اكتمل التحويل وتم التحقق الحي بنجاح ✓' : 'اكتمل التنفيذ مع ملاحظات تحقق.';
+      toast(vOK ? ('تم تحويل ' + payload.ip + ' إلى Access Point نقي بنجاح ✓') : 'راجع تقرير التحقق الحي بالأسفل', !vOK);
+    } else {
+      if(stEl) stEl.textContent = 'تعذّر التنفيذ.';
+      toast((res.data && res.data.error) || 'فشل تنفيذ التحويل إلى Access Point', true);
+    }
+  } finally {
+    topoBusy = false;
+    if(btn) btn.disabled = false;
+  }
+}
+function renderTopologyPeers(data){
+  if(!data) return;
+  if(data.router_ip) lastTopoRouterIP = data.router_ip;
+  if(data.vault_url !== undefined) lastTopoVaultURL = data.vault_url || '';
+  if(Array.isArray(data.paired_nodes)) renderPairedNodes(data.paired_nodes);
+  var mEl = document.getElementById('topo_cur_mode');
+  if(mEl){
+    mEl.innerHTML = (data.current_mode === 'dual-router')
+      ? ('الوضع المزدوج — ' + topoLtr('Portal + Vault') + ' ' + (data.vault_ok ? '<span style="color:#4ade80">متصل ✓</span>' : '<span style="color:#f87171">غير متصل</span>'))
+      : ('الوضع الفردي — ' + topoLtr('Single Router'));
+  }
+  var hEl = document.getElementById('topo_host_info');
+  if(hEl){ hEl.textContent = (data.router_ip || '-') + ' | arch=' + (data.host_arch || '-'); }
+  var peers = Array.isArray(data.peers) ? data.peers : [];
+  lastTopoPeers = peers;
+  var telnetCnt = 0;
+  for(var i = 0; i < peers.length; i++){ if(peers[i].telnet_open) telnetCnt++; }
+  var cEl = document.getElementById('topo_counts');
+  if(cEl){ cEl.textContent = peers.length + ' جهاز | ' + telnetCnt + ' منفذ Telnet مفتوح'; }
+
+  var wrap = document.getElementById('topo_peers_wrap');
+  var body = document.getElementById('topo_peers_body');
+  if(!wrap || !body) return;
+  if(!peers.length){
+    wrap.style.display = 'none';
+    body.innerHTML = '';
+    return;
+  }
+  var rows = [];
+  for(var j = 0; j < peers.length; j++){
+    var pr = peers[j];
+    var nameMac = (pr.hostname ? (escHtml(pr.hostname) + ' ') : '') +
+      (pr.mac ? ('<bdi dir="ltr" style="color:#94a3b8">' + escHtml(pr.mac) + '</bdi>') : '');
+    if(!nameMac) nameMac = escHtml(pr.note || '-');
+    var ports = (pr.telnet_open ? '<span class="pill-on">Telnet:23</span> ' : '<span class="pill-off">23 مغلق</span> ') +
+      (pr.http_open ? '<span class="pill-on">HTTP:80</span>' : '');
+    var btnLbl = (pr.role === 'local_portal') ? '🔍 فحص محلي' : '🔬 اختيار للفحص';
+    rows.push(
+      '<tr style="border-top:1px solid #1e293b">' +
+        '<td class="ltr" style="padding:7px 8px;font-weight:700;color:#e2e8f0">' + escHtml(pr.ip || '-') + '</td>' +
+        '<td style="padding:7px 8px">' + nameMac + '</td>' +
+        '<td style="padding:7px 8px">' + topoRolePill(pr.role) + '</td>' +
+        '<td class="ltr" style="padding:7px 8px">' + ports + '</td>' +
+        '<td style="padding:7px 8px"><button type="button" class="b-blue" style="padding:4px 8px;font-size:11px" onclick="selectTopologyPeer(' + j + ')">' + btnLbl + '</button></td>' +
+      '</tr>'
+    );
+  }
+  body.innerHTML = rows.join('');
+  wrap.style.display = '';
+}
+function selectTopologyPeer(idx){
+  var pr = lastTopoPeers[idx];
+  if(!pr) return;
+  var ipEl = document.getElementById('topo_ip');
+  var ptEl = document.getElementById('topo_port');
+  var pwEl = document.getElementById('topo_pass');
+  if(ipEl) ipEl.value = pr.ip || getLocalTopoIP();
+  if(ptEl) ptEl.value = '23';
+  if(pr.role === 'local_portal'){
+    probeTopologyNode(true);
+    return;
+  }
+  if(pwEl) pwEl.focus();
+  toast('تم تحديد ' + (pr.ip || '') + ' — أدخل بيانات Telnet واضغط بدء الفحص العميق.', false);
+}
+async function scanTopologyPeers(){
+  if(topoBusy) return;
+  topoBusy = true;
+  var btn = document.getElementById('btn_topo_scan');
+  if(btn) btn.disabled = true;
+  try{
+    var r = await fetch('/admin/api/topology/scan', {cache:'no-store'});
+    if(r.status === 401){ window.location.href='/admin/login'; return; }
+    var d = await r.json();
+    if(d && d.ok){
+      renderTopologyPeers(d);
+      toast('اكتمل مسح الشبكة (' + ((d.peers && d.peers.length) || 0) + ' جهاز) ✓', false);
+    } else {
+      toast((d && d.error) || 'تعذّر مسح الشبكة', true);
+    }
+  }catch(e){ toast('فشل الاتصال بالراوتر أثناء المسح', true); }
+  finally{
+    topoBusy = false;
+    if(btn) btn.disabled = false;
+  }
+}
+function renderTopologyProfile(np){
+  if(!np) return;
+  lastProbedProfile = np;
+  var box = document.getElementById('topo_report_box');
+  if(!box) return;
+  var advDet = document.getElementById('topo_adv_details'); if(advDet) advDet.open = true;
+  box.style.display = '';
+  var adv = np.advice || {};
+  var mem = np.memory_profile || {};
+  var ps = np.persistence || {};
+
+  var elTitle = document.getElementById('topo_rep_title');
+  if(elTitle){
+    var srcLbl = np.is_local ? 'الراوتر المحلي' : 'عبر Telnet';
+    elTitle.innerHTML = 'تقرير الفحص الهندسي — ' + topoLtr(np.ip || '-') + ' (' + srcLbl + ')';
+  }
+  var elRec = document.getElementById('topo_rep_rec');
+  if(elRec){ elRec.innerHTML = topoRecBadge(adv.recommended_role); }
+
+  var elCpu = document.getElementById('topo_rep_cpu');
+  if(elCpu){
+    var subCpu = np.cpu_model || '';
+    if(np.model && np.model !== subCpu) subCpu = np.model + (subCpu ? (' — ' + subCpu) : '');
+    if(np.os_release) subCpu = subCpu ? (subCpu + ' | ' + np.os_release) : np.os_release;
+    elCpu.innerHTML =
+      '<div dir="ltr" style="font-weight:700">' + escHtml((np.vendor || '-') + ' (' + (np.cpu_cores || 1) + ' Cores)') + '</div>' +
+      '<div dir="ltr" style="font-size:11px;color:#94a3b8;margin-top:2px">' + escHtml(subCpu || '-') + '</div>';
+  }
+  var elArch = document.getElementById('topo_rep_arch');
+  if(elArch){
+    var matchHtml = np.binary_target === 'unsupported'
+      ? '<span style="color:#f87171">معمارية غير مدعومة ✕</span>'
+      : (np.matches_host_bin ? '<span style="color:#4ade80">مطابق للثنائي الحالي ✓</span>' : '<span style="color:#fbbf24">يحتاج ثنائي ' + topoLtr('docara_*_' + np.binary_target) + '</span>');
+    var kernStr = np.kernel_release ? (' | Linux ' + np.kernel_release) : '';
+    elArch.innerHTML =
+      '<div dir="ltr" style="font-weight:700">' + escHtml((np.uname_machine || '-') + ' -> ' + (np.binary_target || '-') + kernStr) + '</div>' +
+      '<div style="font-size:11px;margin-top:2px">' + matchHtml + '</div>';
+  }
+  var elRam = document.getElementById('topo_rep_ram');
+  if(elRam){
+    var profAr = (mem.name === 'compact-96m') ? 'بروفايل مضغوط (96MB)' : ((mem.name === 'insufficient') ? 'ذاكرة غير كافية' : 'بروفايل قياسي كامل');
+    elRam.innerHTML =
+      '<div dir="ltr" style="font-weight:700">' + escHtml((np.ram_total_mb || 0) + ' MB (' + (np.ram_avail_mb || 0) + ' MB free)') + '</div>' +
+      '<div style="font-size:11px;color:#94a3b8;margin-top:2px">' + escHtml(profAr) + ' — ' + topoLtr(mem.name || '-') + '</div>';
+  }
+  var elPs = document.getElementById('topo_rep_persist');
+  if(elPs){
+    var tierTxt = ps.tier_label || ('Tier ' + (ps.tier || 4));
+    elPs.innerHTML =
+      '<div dir="ltr" style="font-weight:700">' + escHtml('uid=' + (np.euid !== undefined ? np.euid : '-') + ' | Tier ' + (ps.tier || 4) + (ps.mode ? (' (' + ps.mode + ')') : '')) + '</div>' +
+      '<div style="font-size:11px;color:#94a3b8;margin-top:2px">' + escHtml(tierTxt) + '</div>';
+  }
+
+  var capsEl = document.getElementById('topo_rep_caps');
+  if(capsEl){
+    var usbLbl = np.usb_writable ? ('USB ' + Math.round((np.usb_free_kb || 0) / 1024) + ' MB') : 'USB';
+    var wanLbl = np.has_wan_default ? ('WAN: ' + (np.wan_iface || 'active')) : 'WAN';
+    var dhcpLbl = np.dhcp_backend ? ('DHCP (' + np.dhcp_backend + ')') : 'DHCP';
+    var chips = [
+      topoCapChip('iptables NAT', !!np.has_ipt_nat),
+      topoCapChip('iptables FWD', !!np.has_ipt_fwd),
+      topoCapChip('ip6tables', !!np.has_ip6tables),
+      topoCapChip('nftables', !!np.has_nft),
+      topoCapChip(usbLbl, !!np.usb_writable),
+      topoCapChip(wanLbl, !!np.has_wan_default),
+      topoCapChip('sendcmd', !!np.has_sendcmd),
+      topoCapChip('uci', !!np.has_uci),
+      topoCapChip('nvram', !!np.has_nvram),
+      topoCapChip('Portal', !!np.portal_running),
+      topoCapChip('Vault', !!np.vault_running),
+      topoCapChip(dhcpLbl, !!np.dhcp_active)
+    ];
+    capsEl.innerHTML = chips.join('');
+  }
+
+  var vp = document.getElementById('topo_rep_v_portal');
+  if(vp){
+    vp.innerHTML = '<div style="margin-bottom:4px"><span class="' + (adv.can_be_portal ? 'pill-on' : 'pill-err') + '">' + (adv.can_be_portal ? 'مؤهل ✓' : 'غير مؤهل ✕') + '</span></div>' +
+      '<div style="font-size:12px;line-height:1.5;color:#cbd5e1">' + escHtml(adv.portal_verdict || '-') + '</div>';
+  }
+  var vv = document.getElementById('topo_rep_v_vault');
+  if(vv){
+    vv.innerHTML = '<div style="margin-bottom:4px"><span class="' + (adv.can_be_vault ? 'pill-on' : 'pill-off') + '">' + (adv.can_be_vault ? 'مؤهل ✓' : 'غير مناسب') + '</span></div>' +
+      '<div style="font-size:12px;line-height:1.5;color:#cbd5e1">' + escHtml(adv.vault_verdict || '-') + '</div>';
+  }
+  var va = document.getElementById('topo_rep_v_ap');
+  if(va){
+    va.innerHTML = '<div style="margin-bottom:4px"><span class="pill-on">جاهز ✓</span></div>' +
+      '<div style="font-size:12px;line-height:1.5;color:#cbd5e1">' + escHtml(adv.ap_verdict || '-') + '</div>';
+  }
+
+  var bBox = document.getElementById('topo_rep_blockers');
+  if(bBox){
+    if(adv.blockers && adv.blockers.length){
+      bBox.style.display = '';
+      bBox.innerHTML = '⛔ <b>موانع تقنية:</b><ul style="margin:6px 18px 0 0;padding:0;line-height:1.6">' + adv.blockers.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('') + '</ul>';
+    } else {
+      bBox.style.display = 'none';
+      bBox.textContent = '';
+    }
+  }
+  var wBox = document.getElementById('topo_rep_warnings');
+  if(wBox){
+    if(adv.warnings && adv.warnings.length){
+      wBox.style.display = '';
+      wBox.innerHTML = '⚠️ <b>تنبيهات هندسية:</b><ul style="margin:6px 18px 0 0;padding:0;line-height:1.6">' + adv.warnings.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('') + '</ul>';
+    } else {
+      wBox.style.display = 'none';
+      wBox.textContent = '';
+    }
+  }
+  var sBox = document.getElementById('topo_rep_steps');
+  if(sBox){
+    if(adv.wiring_steps && adv.wiring_steps.length){
+      sBox.style.display = '';
+      sBox.innerHTML = '🧭 <b>خطة التوصيل والربط الدقيقة:</b><ol style="margin:6px 18px 0 0;padding:0;line-height:1.65">' + adv.wiring_steps.map(function(x){ return '<li style="margin-bottom:4px">' + escHtml(x) + '</li>'; }).join('') + '</ol>';
+    } else {
+      sBox.style.display = 'none';
+      sBox.textContent = '';
+    }
+  }
+
+  // Stage 2 actions (remote nodes only)
+  var actBox = document.getElementById('topo_stage2_actions');
+  var pBox = document.getElementById('topo_ap_plan_box');
+  var vBox = document.getElementById('topo_ap_verify_box');
+  var apSt = document.getElementById('topo_ap_status');
+  if(pBox){ pBox.style.display = 'none'; pBox.innerHTML = ''; }
+  if(vBox){ vBox.style.display = 'none'; vBox.innerHTML = ''; }
+  if(apSt){ apSt.textContent = ''; }
+  lastAPDemotionPlan = null;
+  if(actBox){
+    if(np.is_local){
+      actBox.style.display = 'none';
+    } else {
+      actBox.style.display = '';
+      var nEl = document.getElementById('topo_pair_name');
+      var rEl = document.getElementById('topo_pair_role');
+      if(nEl){
+        var defName = np.model || ((np.vendor ? (np.vendor + ' ') : '') + (np.ip || ''));
+        for(var k = 0; k < lastPairedNodes.length; k++){
+          if(lastPairedNodes[k].ip === np.ip && lastPairedNodes[k].name){ defName = lastPairedNodes[k].name; break; }
+        }
+        nEl.value = defName;
+      }
+      if(rEl){
+        if(adv.recommended_role === 'vault_watchdog') rEl.value = 'vault';
+        else if(adv.recommended_role === 'primary_portal') rEl.value = 'standby_portal';
+        else rEl.value = 'managed_ap';
+      }
+    }
+  }
+}
+async function probeTopologyNode(forceLocal){
+  if(topoBusy) return;
+  var payload = {};
+  if(forceLocal){
+    var locIP = getLocalTopoIP();
+    var ipEl = document.getElementById('topo_ip');
+    var ptEl = document.getElementById('topo_port');
+    if(ipEl) ipEl.value = locIP;
+    if(ptEl) ptEl.value = '23';
+    payload = {local: true};
+  } else {
+    var ipVal = (document.getElementById('topo_ip') && document.getElementById('topo_ip').value || '').trim();
+    var portVal = parseInt((document.getElementById('topo_port') && document.getElementById('topo_port').value) || '23', 10) || 23;
+    var userVal = (document.getElementById('topo_user') && document.getElementById('topo_user').value) || '';
+    var passVal = (document.getElementById('topo_pass') && document.getElementById('topo_pass').value) || '';
+    if(!ipVal){ toast('أدخل عنوان IP الخاص بالراوتر المراد فحصه.', true); return; }
+    payload = {ip: ipVal, port: portVal, username: userVal, password: passVal};
+  }
+  topoBusy = true;
+  var stEl = document.getElementById('topo_probe_status');
+  var btnP = document.getElementById('btn_topo_probe');
+  var btnL = document.getElementById('btn_topo_local');
+  if(btnP) btnP.disabled = true;
+  if(btnL) btnL.disabled = true;
+  if(stEl) stEl.textContent = forceLocal ? ('جاري فحص الراوتر المحلي (' + getLocalTopoIP() + ')...') : ('جاري الفحص عبر Telnet (' + payload.ip + ')...');
+  try{
+    var d = await apiPost('/admin/api/topology/probe', payload, {skipOverview: true});
+    if(d && d.ok && d.profile){
+      renderTopologyProfile(d.profile);
+      if(stEl) stEl.textContent = 'اكتمل الفحص بنجاح ✓';
+      toast('اكتمل الفحص الهندسي لـ ' + (d.profile.ip || '-') + ' ✓', false);
+    } else if(stEl){
+      stEl.textContent = 'تعذّر الفحص — راجع رسالة التنبيه.';
+    }
+  } finally {
+    topoBusy = false;
+    if(btnP) btnP.disabled = false;
+    if(btnL) btnL.disabled = false;
+  }
+}
+var lastTopoSwitchPlan = null;
+function topoModeLabel(m){
+  if(m === 'dual-router') return 'الوضع المزدوج (Dual-Router)';
+  if(m === 'single-direct') return 'راوتر واحد مباشر (Single Direct)';
+  if(m === 'downstream-router') return 'راوتر خلفي (Downstream Router)';
+  return m || '-';
+}
+function topoFmtBytes(n){
+  var v = Number(n) || 0;
+  if(v >= 1048576) return (v / 1048576).toFixed(2) + ' MB';
+  if(v >= 1024) return (v / 1024).toFixed(1) + ' KB';
+  return v + ' B';
+}
+function updateTopologySwitchUI(){
+  var mEl = document.getElementById('topo_sw_mode');
+  var sEl = document.getElementById('topo_sw_scope');
+  if(!mEl || !sEl) return;
+  var mode = mEl.value || 'single-direct';
+  if(mode === 'dual-router'){
+    sEl.value = 'local';
+    sEl.disabled = true;
+  } else {
+    sEl.disabled = false;
+  }
+  var scope = sEl.value || 'local';
+  var isDual = (mode === 'dual-router');
+  var isDown = (mode === 'downstream-router');
+  var isRemote = (!isDual && scope === 'remote_migrate');
+
+  var show = function(id, vis){ var el = document.getElementById(id); if(el) el.style.display = vis ? '' : 'none'; };
+  show('topo_sw_vault_wrap', isDual);
+  show('topo_sw_usb_wrap', !isDual);
+  show('topo_sw_upstream_wrap', isDown);
+  show('topo_sw_remote_ip_wrap', isRemote);
+  var isWan = !!(document.getElementById('topo_sw_apply_wan') && document.getElementById('topo_sw_apply_wan').checked);
+  show('topo_sw_telnet_creds', isRemote || isDual);
+  show('topo_sw_remote_opts', isRemote);
+
+  var vEl = document.getElementById('topo_sw_vault_url');
+  if(isDual && vEl && !vEl.value.trim()){
+    vEl.value = lastTopoVaultURL || 'http://10.0.0.2:9090';
+  }
+  var nEl = document.getElementById('topo_sw_new_ip');
+  highlightQuickTopologyCard(mode);
+  if(nEl && !nEl.value.trim()){
+    nEl.value = isRemote ? ((document.getElementById('topo_sw_target_ip') && document.getElementById('topo_sw_target_ip').value.trim()) || '') : getLocalTopoIP();
+  }
+}
+function fillSwitchTargetFromProbe(){
+  var np = lastProbedProfile;
+  if(!np || !np.ip){
+    toast('افحص راوتراً أولاً من الأعلى ثم اضغط زر التعبئة السريعة.', true);
+    return;
+  }
+  var mEl = document.getElementById('topo_sw_mode');
+  var sEl = document.getElementById('topo_sw_scope');
+  var tEl = document.getElementById('topo_sw_target_ip');
+  var nEl = document.getElementById('topo_sw_new_ip');
+  var uEl = document.getElementById('topo_sw_usb');
+  var memEl = document.getElementById('topo_sw_mem');
+  var svEl = document.getElementById('topo_sw_stop_target_vault');
+
+  if(np.is_local){
+    if(sEl) sEl.value = 'local';
+  } else {
+    if(mEl && mEl.value === 'dual-router') mEl.value = 'single-direct';
+    if(sEl) sEl.value = 'remote_migrate';
+    if(tEl) tEl.value = np.ip;
+  }
+  if(nEl) nEl.value = np.ip;
+  if(uEl && Array.isArray(np.usb_mounts) && np.usb_mounts.length){
+    uEl.value = np.usb_mounts[0];
+  }
+  if(memEl && np.memory_profile && np.memory_profile.name){
+    if(np.memory_profile.name === 'compact-96m') memEl.value = 'compact-96m';
+    else memEl.value = 'auto';
+  }
+  if(svEl){
+    svEl.checked = !!(np.memory_profile && np.memory_profile.name === 'compact-96m');
+  }
+  updateTopologySwitchUI();
+  toast('تمت تعبئة بيانات التبديل من فحص ' + np.ip + ' ✓', false);
+}
+function collectTopologySwitchPayload(dryRun, confirmFlag){
+  var val = function(id, def){ var el = document.getElementById(id); return el ? String(el.value || '').trim() : (def || ''); };
+  var chk = function(id, def){ var el = document.getElementById(id); return el ? !!el.checked : !!def; };
+  var mode = val('topo_sw_mode', 'single-direct');
+  var scope = (mode === 'dual-router') ? 'local' : val('topo_sw_scope', 'local');
+  var targetIP = (scope === 'remote_migrate') ? val('topo_sw_target_ip', val('topo_ip', '')) : '';
+  var portVal = parseInt(val('topo_port', '23'), 10) || 23;
+  var userEl = document.getElementById('topo_user');
+  var passEl = document.getElementById('topo_pass');
+
+  return {
+    target_mode: mode,
+    execution_scope: scope,
+    target_ip: targetIP,
+    target_port: portVal,
+    username: ((scope === 'remote_migrate' || mode === 'dual-router') && userEl) ? userEl.value : '',
+    password: ((scope === 'remote_migrate' || mode === 'dual-router') && passEl) ? passEl.value : '',
+    new_router_ip: val('topo_sw_new_ip', ''),
+    upstream_wan_ip: (mode === 'downstream-router') ? val('topo_sw_upstream_ip', '') : '',
+    vault_url: (mode === 'dual-router') ? val('topo_sw_vault_url', '') : '',
+    target_usb_mount: (mode === 'dual-router') ? '' : val('topo_sw_usb', '/mnt/usb1_1'),
+    memory_profile: val('topo_sw_mem', 'auto'),
+    demote_old_portal: chk('topo_sw_demote_old', true),
+    disable_old_dhcp: chk('topo_sw_disable_old_dhcp', false),
+    stop_target_vault: chk('topo_sw_stop_target_vault', false),
+    apply_wan_handover: chk('topo_sw_apply_wan', false),
+    swap_lan_ip: chk('topo_sw_swap_ip', true),
+    dry_run: !!dryRun,
+    confirm: !!confirmFlag
+  };
+}
+function renderTopologySwitchPlan(plan){
+  var box = document.getElementById('topo_sw_plan_box');
+  if(!box || !plan) return;
+  lastTopoSwitchPlan = plan;
+  box.style.display = '';
+
+  var html = [];
+  var scopeAr = (plan.execution_scope === 'remote_migrate') ? 'ترحيل عن بُعد عبر Telnet' : 'تبديل موضعي (Local)';
+  html.push(
+    '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">' +
+      '<div style="font-weight:700;color:#e2e8f0;font-size:13px">📋 خطة تبديل الوضع — ' + escHtml(topoModeLabel(plan.target_mode)) + ' (' + escHtml(scopeAr) + ')</div>' +
+      '<div><span class="' + (plan.allowed ? 'pill-on' : 'pill-err') + '">' + (plan.allowed ? 'مسموح بالتنفيذ ✓' : 'محظور بواسطة حارس الأمان ✕') + '</span></div>' +
+    '</div>'
+  );
+
+  var chips = [
+    '<span class="pill-off" style="font-size:11px">' + topoLtr('target: ' + (plan.target_ip || '-')) + '</span>',
+    '<span class="pill-off" style="font-size:11px">' + topoLtr('new_ip: ' + (plan.new_router_ip || '-')) + '</span>',
+    '<span class="pill-off" style="font-size:11px">' + topoLtr('mem: ' + (plan.resolved_mem_profile || '-')) + '</span>'
+  ];
+  if(plan.transfer_tool){ chips.push('<span class="pill-off" style="font-size:11px">' + topoLtr('transfer: ' + plan.transfer_tool) + '</span>'); }
+  if(plan.target_usb_mount){ chips.push('<span class="pill-off" style="font-size:11px">' + topoLtr('usb: ' + plan.target_usb_mount) + '</span>'); }
+  if(plan.exec_run_dir){ chips.push('<span class="pill-off" style="font-size:11px">' + topoLtr('run: ' + plan.exec_run_dir + (plan.usb_noexec ? ' (noexec USB)' : '')) + '</span>'); }
+  if(plan.resolved_vault_url){ chips.push('<span class="pill-off" style="font-size:11px">' + topoLtr('vault: ' + plan.resolved_vault_url) + '</span>'); }
+  if(plan.healthz_gate_url){ chips.push('<span class="pill-on" style="font-size:11px">' + topoLtr('gate: ' + plan.healthz_gate_url) + '</span>'); }
+  html.push('<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">' + chips.join('') + '</div>');
+
+  if(plan.blockers && plan.blockers.length){
+    var bItems = plan.blockers.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('');
+    html.push('<div style="padding:8px;border-radius:6px;background:#7f1d1d44;border:1px solid #ef444466;color:#fecaca;margin-bottom:8px;font-size:12px">⛔ <b>موانع الأمان:</b><ul style="margin:4px 18px 0 0;padding:0;line-height:1.6">' + bItems + '</ul></div>');
+  }
+  if(plan.warnings && plan.warnings.length){
+    var wItems = plan.warnings.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('');
+    html.push('<div style="padding:8px;border-radius:6px;background:#78350f33;border:1px solid #f59e0b55;color:#fde68a;margin-bottom:8px;font-size:12px">⚠️ <b>تنبيهات هندسية:</b><ul style="margin:4px 18px 0 0;padding:0;line-height:1.6">' + wItems + '</ul></div>');
+  }
+  if(plan.actions_summary && plan.actions_summary.length){
+    var aItems = plan.actions_summary.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('');
+    html.push('<div style="font-size:12px;color:#cbd5e1;margin-bottom:8px"><b>الخطوات التنفيذية بالترتيب:</b><ol style="margin:4px 18px 0 0;padding:0;line-height:1.6">' + aItems + '</ol></div>');
+  }
+  if(plan.post_switch_wiring && plan.post_switch_wiring.length){
+    var pItems = plan.post_switch_wiring.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('');
+    html.push('<div style="padding:8px;border-radius:6px;background:#0f172a;border:1px solid #334155;color:#93c5fd;margin-bottom:8px;font-size:12px">🧭 <b>توصيل الكابلات المطلوب بعد التبديل:</b><ol style="margin:4px 18px 0 0;padding:0;line-height:1.6">' + pItems + '</ol></div>');
+  }
+
+  if(plan.allowed){
+    html.push(
+      '<label style="display:flex;align-items:center;gap:8px;cursor:pointer;color:#fde68a;font-size:12px;margin:8px 0">' +
+        '<input type="checkbox" id="topo_sw_confirm" style="width:auto">' +
+        '<span>أقرّ بمراجعة خطة التبديل أعلاه وأوافق على التنفيذ مع التحقق التشفيري ' + topoLtr('SHA-256') + ' وصمام الأمان ' + topoLtr('/healthz') + '.</span>' +
+      '</label>' +
+      '<button type="button" class="b-green" id="btn_topo_sw_exec" onclick="executeTopologySwitch()">🚀 تنفيذ تبديل الوضع الآن (مع SHA-256 و /healthz)</button>'
+    );
+  }
+  box.innerHTML = html.join('');
+}
+function renderTopologySwitchVerify(v, plan){
+  var box = document.getElementById('topo_sw_verify_box');
+  if(!box || !v) return;
+  box.style.display = '';
+  box.style.background = v.succeeded ? '#052e1666' : '#7f1d1d44';
+  box.style.borderColor = v.succeeded ? '#22c55e77' : '#ef444477';
+
+  var html = [];
+  html.push(
+    '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:8px">' +
+      '<div style="font-weight:700;font-size:13px;color:' + (v.succeeded ? '#86efac' : '#fecaca') + '">' +
+        (v.succeeded ? '✅ اكتمل تبديل الطوبولوجيا والتحقق التشفيري بنجاح ✓' : '⛔ تقرير توقّف / فشل التبديل (البورتال الأصلي محمي)') +
+      '</div>' +
+      '<div style="display:flex;gap:6px;flex-wrap:wrap">' +
+        '<span class="' + (v.sha_verified ? 'pill-on' : 'pill-err') + '" style="font-size:11px">SHA-256 ' + (v.sha_verified ? '100% ✓' : '✕') + '</span>' +
+        '<span class="' + (v.healthz_passed ? 'pill-on' : 'pill-err') + '" style="font-size:11px">/healthz ' + (v.healthz_passed ? '200 ok ✓' : '✕') + '</span>' +
+      '</div>' +
+    '</div>'
+  );
+  html.push('<div style="font-size:12px;color:#e2e8f0;margin-bottom:8px">' + escHtml(v.summary || '') + '</div>');
+
+  if(v.succeeded && v.active_portal_url && /^https?:\/\//.test(v.active_portal_url)){
+    html.push(
+      '<div style="margin-bottom:8px">' +
+        '<a class="btn b-blue" href="' + escHtml(v.active_portal_url) + '" target="_blank" rel="noopener">🌐 فتح لوحة إدارة البورتال النشط: ' + topoLtr(v.active_portal_url) + '</a>' +
+      '</div>'
+    );
+  }
+
+  if(Array.isArray(v.step_details) && v.step_details.length){
+    var dItems = v.step_details.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('');
+    html.push('<ul style="margin:4px 18px 8px 0;padding:0;font-size:12px;color:#cbd5e1;line-height:1.6">' + dItems + '</ul>');
+  }
+
+  if(Array.isArray(v.file_checks) && v.file_checks.length){
+    var fRows = [];
+    for(var i = 0; i < v.file_checks.length; i++){
+      var fc = v.file_checks[i];
+      var sShort = fc.source_sha256 ? (fc.source_sha256.slice(0, 12) + '…' + fc.source_sha256.slice(-6)) : '-';
+      var tShort = fc.target_sha256 ? (fc.target_sha256.slice(0, 12) + '…' + fc.target_sha256.slice(-6)) : 'مفقود';
+      fRows.push(
+        '<tr style="border-top:1px solid #1e293b">' +
+          '<td class="ltr" style="padding:5px 7px;font-weight:700;color:#e2e8f0">' + escHtml(fc.name || '-') + '</td>' +
+          '<td class="ltr" style="padding:5px 7px;color:#94a3b8">' + escHtml(topoFmtBytes(fc.size_bytes)) + '</td>' +
+          '<td class="ltr" style="padding:5px 7px;font-family:monospace;font-size:11px;color:#94a3b8" title="' + escHtml(fc.source_sha256 || '') + '">' + escHtml(sShort) + '</td>' +
+          '<td class="ltr" style="padding:5px 7px;font-family:monospace;font-size:11px;color:#cbd5e1" title="' + escHtml(fc.target_sha256 || '') + '">' + escHtml(tShort) + '</td>' +
+          '<td style="padding:5px 7px"><span class="' + (fc.matched ? 'pill-on' : 'pill-err') + '">' + (fc.matched ? 'مطابق ✓' : 'مختلف ✕') + '</span></td>' +
+        '</tr>'
+      );
+    }
+    html.push(
+      '<div style="overflow-x:auto;border:1px solid #1e293b;border-radius:6px;background:#0f172a;margin-top:6px">' +
+        '<table style="width:100%;border-collapse:collapse;font-size:11px">' +
+          '<thead><tr style="background:#1e293b;color:#94a3b8;text-align:right">' +
+            '<th style="padding:5px 7px">الملف</th>' +
+            '<th style="padding:5px 7px">الحجم</th>' +
+            '<th style="padding:5px 7px">SHA-256 المصدر</th>' +
+            '<th style="padding:5px 7px">SHA-256 الهدف</th>' +
+            '<th style="padding:5px 7px">المطابقة</th>' +
+          '</tr></thead>' +
+          '<tbody>' + fRows.join('') + '</tbody>' +
+        '</table>' +
+      '</div>'
+    );
+  }
+  if(plan && Array.isArray(plan.post_switch_wiring) && plan.post_switch_wiring.length && v.succeeded){
+    var wItems = plan.post_switch_wiring.map(function(x){ return '<li>' + escHtml(x) + '</li>'; }).join('');
+    html.push('<div style="margin-top:8px;font-size:12px;color:#93c5fd">🧭 <b>خطوات التوصيل النهائية:</b><ol style="margin:4px 18px 0 0;padding:0;line-height:1.6">' + wItems + '</ol></div>');
+  }
+  box.innerHTML = html.join('');
+}
+async function previewTopologySwitch(){
+  if(topoBusy) return;
+  var payload = collectTopologySwitchPayload(true, false);
+  if(payload.execution_scope === 'remote_migrate' && !payload.target_ip){
+    toast('أدخل عنوان IP للراوتر المستهدف للترحيل أولاً.', true);
+    return;
+  }
+  topoBusy = true;
+  var stEl = document.getElementById('topo_sw_status');
+  var btn = document.getElementById('btn_topo_sw_preview');
+  var vBox = document.getElementById('topo_sw_verify_box');
+  if(vBox) vBox.style.display = 'none';
+  if(btn) btn.disabled = true;
+  if(stEl) stEl.textContent = 'جاري الفحص الحي وبناء خطة التبديل الآمن...';
+  try{
+    var res = await topoPostJSON('/admin/api/topology/switch-mode', payload);
+    if(res.data && res.data.plan){
+      renderTopologySwitchPlan(res.data.plan);
+      if(stEl) stEl.textContent = res.data.plan.allowed ? 'الخطة جاهزة — راجعها وفعّل التأكيد للتنفيذ.' : 'تم الحظر بواسطة حارس الأمان.';
+      if(!res.data.plan.allowed) toast((res.data && res.data.error) || 'حارس الأمان منع التبديل', true);
+    } else {
+      if(stEl) stEl.textContent = 'تعذّرت المعاينة.';
+      toast((res.data && res.data.error) || 'تعذّر بناء خطة التبديل', true);
+    }
+  } finally {
+    topoBusy = false;
+    if(btn) btn.disabled = false;
+  }
+}
+async function executeTopologySwitch(){
+  if(topoBusy) return;
+  var cEl = document.getElementById('topo_sw_confirm');
+  if(!cEl || !cEl.checked){
+    toast('يجب تفعيل خانة التأكيد الصريح قبل تنفيذ تبديل الوضع.', true);
+    return;
+  }
+  var payload = collectTopologySwitchPayload(false, true);
+  var modeAr = topoModeLabel(payload.target_mode);
+  if(!confirm('تأكيد نهائي لتنفيذ التحويل إلى «' + modeAr + '» الآن مع التحقق التشفيري SHA-256 وصمام الأمان /healthz؟')) return;
+  topoBusy = true;
+  var stEl = document.getElementById('topo_sw_status');
+  var btn = document.getElementById('btn_topo_sw_exec');
+  if(btn) btn.disabled = true;
+  if(stEl) stEl.textContent = (payload.execution_scope === 'remote_migrate')
+    ? 'جاري نقل الملفات وفحص SHA-256 وتشغيل البورتال والتحقق من /healthz (قد يستغرق 30-90 ثانية)...'
+    : 'جاري حفظ الملفات والتحقق من SHA-256 وتفعيل الوضع الجديد...';
+  try{
+    var res = await topoPostJSON('/admin/api/topology/switch-mode', payload);
+    if(res.data && res.data.plan) renderTopologySwitchPlan(res.data.plan);
+    if(res.data && res.data.verify) renderTopologySwitchVerify(res.data.verify, res.data.plan || lastTopoSwitchPlan);
+    if(res.ok && res.data && res.data.ok && res.data.verify && res.data.verify.succeeded){
+      if(stEl) stEl.textContent = 'اكتمل التبديل والتحقق التشفيري بنجاح ✓';
+      toast('تم تبديل وضع الطوبولوجيا بنجاح ✓', false);
+    } else {
+      if(stEl) stEl.textContent = 'توقّف التبديل — البورتال الأصلي لم يتأثر.';
+      toast((res.data && res.data.error) || 'فشل تنفيذ تبديل الطوبولوجيا', true);
+    }
+  } finally {
+    topoBusy = false;
+    if(btn) btn.disabled = false;
+  }
+}
+function syncTopoTelnetFields(fromSwitch){
+  var uMain = document.getElementById('topo_user');
+  var pMain = document.getElementById('topo_pass');
+  var uSw = document.getElementById('topo_sw_user_mirror');
+  var pSw = document.getElementById('topo_sw_pass_mirror');
+  if(!uMain || !pMain || !uSw || !pSw) return;
+  if(fromSwitch){ uMain.value = uSw.value; pMain.value = pSw.value; }
+  else { uSw.value = uMain.value; pSw.value = pMain.value; }
+}
+function highlightQuickTopologyCard(mode){
+  var map = {'dual-router':'topo_qcard_dual','single-direct':'topo_qcard_single','downstream-router':'topo_qcard_down'};
+  for(var k in map){
+    var el = document.getElementById(map[k]);
+    if(!el) continue;
+    el.style.borderColor = (k === mode) ? '#38bdf8' : '#334155';
+    el.style.background = (k === mode) ? '#0c223d' : '#0f172a';
+  }
+}
+function onTopoSwapIPToggle(){
+  var sw = document.getElementById('topo_sw_swap_ip');
+  var nEl = document.getElementById('topo_sw_new_ip');
+  var tEl = document.getElementById('topo_sw_target_ip');
+  if(!sw || !nEl) return;
+  if(sw.checked){
+    nEl.value = (lastData && lastData.router_ip) ? lastData.router_ip : '10.0.0.1';
+  } else if(tEl && tEl.value.trim()){
+    nEl.value = tEl.value.trim();
+  }
+}
+function selectQuickTopologyMode(mode){
+  var mEl = document.getElementById('topo_sw_mode');
+  var sEl = document.getElementById('topo_sw_scope');
+  if(mEl) mEl.value = mode;
+  var curIP = (lastData && lastData.router_ip) ? lastData.router_ip : '10.0.0.1';
+  if(mode === 'single-direct' && sEl){
+    sEl.value = 'remote_migrate';
+    var tEl = document.getElementById('topo_sw_target_ip');
+    var nEl = document.getElementById('topo_sw_new_ip');
+    var swEl = document.getElementById('topo_sw_swap_ip');
+    if(tEl && !tEl.value.trim()) tEl.value = '10.0.0.2';
+    if(swEl) swEl.checked = true;
+    if(nEl) nEl.value = curIP;
+  } else if(mode === 'dual-router' && sEl){
+    sEl.value = 'local';
+    var nEl2 = document.getElementById('topo_sw_new_ip');
+    var vEl = document.getElementById('topo_sw_vault_url');
+    if(nEl2) nEl2.value = '10.0.0.1';
+    if(vEl && !vEl.value.trim()) vEl.value = 'http://10.0.0.2:9090';
+  }
+  updateTopologySwitchUI();
+  highlightQuickTopologyCard(mode);
+}
+async function loadTopologyWANProfile(silent){
+  try{
+    var r = await fetch('/admin/api/topology/wan-profile', {cache:'no-store'});
+    if(r.status === 401) return;
+    var d = await r.json();
+    if(!d || !d.ok || !d.wan_handover) return;
+    var c = d.wan_handover;
+    var setV = function(id, v){ var el = document.getElementById(id); if(el) el.value = (v !== undefined && v !== null) ? String(v) : ''; };
+    var setC = function(id, v){ var el = document.getElementById(id); if(el) el.checked = !!v; };
+    setV('topo_wan_user', c.ppp_username || '');
+    setV('topo_wan_mtu', c.mtu || 1492);
+    setC('topo_wan_vlan_en', c.vlan_enable);
+    setV('topo_wan_vlan_id', c.vlan_id || 10);
+    setV('topo_wan_vlan_prio', c.vlan_prio || 0);
+    setC('topo_wan_bind_all', c.bind_all_lan_on_ppp);
+    setC('topo_wan_br_vlan_en', c.bridge_vlan_enable);
+    setV('topo_wan_br_vlan_id', c.bridge_vlan_id || 10);
+    setV('topo_wan_br_vlan_prio', c.bridge_vlan_prio || 0);
+    setV('topo_wan_br_port', c.bridge_lan_port || 1);
+    setC('topo_sw_apply_wan', !!c.enabled);
+    updateTopologySwitchUI();
+    var pb = document.getElementById('topo_wan_pass_badge');
+    if(pb) pb.textContent = d.has_password ? 'كلمة مرور PPPoE محفوظة بأمان في config.json ✓' : 'لم تُحفظ كلمة مرور PPPoE بعد.';
+  }catch(e){}
+}
+async function saveTopologyWANProfile(){
+  if(topoBusy) return;
+  var gv = function(id, def){ var el = document.getElementById(id); return el ? String(el.value || '').trim() : (def || ''); };
+  var gi = function(id, def){ var v = parseInt(gv(id, String(def)), 10); return isNaN(v) ? def : v; };
+  var gc = function(id){ var el = document.getElementById(id); return !!(el && el.checked); };
+  var payload = {
+    enabled: gc('topo_sw_apply_wan') || (gv('topo_wan_user', '') !== ''),
+    ppp_username: gv('topo_wan_user', ''),
+    ppp_password: (document.getElementById('topo_wan_pass') && document.getElementById('topo_wan_pass').value) || '',
+    mtu: gi('topo_wan_mtu', 1492),
+    vlan_enable: gc('topo_wan_vlan_en'),
+    vlan_id: gi('topo_wan_vlan_id', 10),
+    vlan_prio: gi('topo_wan_vlan_prio', 0),
+    bridge_vlan_enable: gc('topo_wan_br_vlan_en'),
+    bridge_vlan_id: gi('topo_wan_br_vlan_id', 10),
+    bridge_vlan_prio: gi('topo_wan_br_vlan_prio', 0),
+    bridge_lan_port: gi('topo_wan_br_port', 1),
+    bind_all_lan_on_ppp: gc('topo_wan_bind_all')
+  };
+  topoBusy = true;
+  var btn = document.getElementById('btn_topo_wan_save');
+  if(btn) btn.disabled = true;
+  try{
+    var res = await topoPostJSON('/admin/api/topology/wan-profile', payload);
+    if(res.ok && res.data && res.data.ok){
+      var pwEl = document.getElementById('topo_wan_pass');
+      if(pwEl) pwEl.value = '';
+      var pb = document.getElementById('topo_wan_pass_badge');
+      if(pb) pb.textContent = res.data.has_password ? 'تم الحفظ — كلمة مرور PPPoE محفوظة ✓' : 'تم حفظ الإعدادات ✓';
+      toast('تم حفظ إعدادات PPPoE / VLAN / Bridge في config.json ✓', false);
+    } else {
+      toast((res.data && res.data.error) || 'تعذّر حفظ إعدادات WAN', true);
+    }
+  } finally {
+    topoBusy = false;
+    if(btn) btn.disabled = false;
+  }
+}
+if(document.getElementById('topo_paired_body')){ setTimeout(function(){ loadPairedTopologyNodes(true); loadTopologyWANProfile(true); }, 600); }
+if(document.getElementById('topo_sw_mode')){ updateTopologySwitchUI(); highlightQuickTopologyCard(document.getElementById('topo_sw_mode').value); }
 async function saveDHCPConfig(){
   var dnsList = document.getElementById('dhcp_dns').value.split(',').map(function(x){ return x.trim(); }).filter(Boolean);
   var srvIP = lastDHCPServerIP || getVaultIP();
@@ -1529,6 +2538,19 @@ async function loadRouterStatus(target, silent){
       devBar.style.display = 'none';
     }
 
+    if(target === 'vf' && d.dev_info && d.dev_info.model){
+      var mod = String(d.dev_info.model);
+      var tEl = document.getElementById('rcard_vf_title');
+      var mEl = document.getElementById('rcard_vf_meta');
+      var bEl = document.getElementById('vf_auth_badge');
+      var isH1601 = /H1601/i.test(mod);
+      if(tEl) tEl.textContent = isH1601 ? ('راوتر فودافون — ZTE ' + mod) : ('الراوتر المحلي (البورتال) — ZTE ' + mod);
+      if(mEl){
+        var rip = (lastData && lastData.router_ip) ? lastData.router_ip : '10.0.0.1';
+        mEl.textContent = isH1601 ? (rip + ' • Wi-Fi 6 (MT7916 • 160MHz) • Portal') : (rip + ' • Local Active Portal • ' + ((d.hw && d.hw.ram_total_mb) ? (d.hw.ram_total_mb + ' MB RAM') : 'ZTE'));
+      }
+      if(bEl && !isH1601) bEl.textContent = mod + ': تحكم محلي فوري ✓';
+    }
     var hw = d.hw || {};
     var ramSum = hw.ram_total_mb
       ? ('متاح <span class="bidi">' + hw.ram_avail_mb + '/' + hw.ram_total_mb + ' MB</span>')
@@ -2882,7 +3904,7 @@ function renderVFWANFull(wf){
             'IF: <b>' + escHtml(c.live_ifname || '-') + '</b> • IP: <b>' + escHtml(c.live_ip) + '</b> • GW: <b>' + escHtml(c.live_gw || '-') + '</b> • DNS: <b>' + escHtml(c.live_dns1 || '-') + (c.live_dns2 ? ', ' + escHtml(c.live_dns2) : '') + '</b> • MTU: <b>' + escHtml(c.live_mtu || c.mtu) + '</b>' +
           '</div>'
         : '';
-      var uPh = c.user_masked ? 'مخفي بـ *** من فودافون — اكتب اليوزر الجديد أو للحفظ' : 'مثال: 78269344@tedata.net.eg';
+      var uPh = c.user_masked ? 'مخفي بـ *** من فودافون — اكتب اليوزر الجديد أو للحفظ' : 'مثال: 12345678@isp.example';
       var pPh = c.pass_masked ? 'مخفية بـ *** — اتركها فارغة للإبقاء عليها' : 'أدخل كلمة مرور الخط';
       var cacheBtn = (c.user_masked || c.pass_masked)
         ? '<button type="button" class="b-gray" onclick="cacheWANCreds(' + idx + ')" title="يحفظ اليوزر والباسورد للعرض في اللوحة دون تعديل الراوتر">حفظ للعرض فقط</button>'

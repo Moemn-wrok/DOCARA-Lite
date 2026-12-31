@@ -51,11 +51,11 @@ func TestHW_ParseMemAndTempAndSwitch(t *testing.T) {
 }
 
 func TestHW_MACValidationAndRateBps(t *testing.T) {
-	m, err := validateCustomMAC("74-86-6f-5a-95-e3")
-	if err != nil || m != "74:86:6F:5A:95:E3" {
+	m, err := validateCustomMAC("10-20-30-40-50-e3")
+	if err != nil || m != "10:20:30:40:50:E3" {
 		t.Fatalf("valid unicast MAC failed: %q err=%v", m, err)
 	}
-	for _, bad := range []string{"01:11:22:33:44:55", "FF:FF:FF:FF:FF:FF", "00:00:00:00:00:00", "74:86:6F:5A:95", "GG:00:11:22:33:44"} {
+	for _, bad := range []string{"01:11:22:33:44:55", "FF:FF:FF:FF:FF:FF", "00:00:00:00:00:00", "10:20:30:40:50", "GG:00:11:22:33:44"} {
 		if _, err := validateCustomMAC(bad); err == nil {
 			t.Fatalf("expected invalid MAC rejected: %s", bad)
 		}
@@ -70,26 +70,26 @@ func TestHW_MACValidationAndRateBps(t *testing.T) {
 
 func TestHW_SequentialPortMACsVFAndWE(t *testing.T) {
 	// Vodafone H1601P: base E3, wlan5g0 occupies E4 -> eth0=E3, eth1=E5, eth2=E6, eth3=E7
-	vfRes := map[string]bool{"74:86:6F:5A:95:E3": true, "74:86:6F:5A:95:E4": true, "76:86:6F:5A:95:E3": true}
-	vfPlan := computeSequentialPortMACs("74:86:6F:5A:95:E3", []string{"eth0", "eth1", "eth2", "eth3"}, vfRes, nil)
-	if vfPlan["eth0"] != "74:86:6F:5A:95:E3" || vfPlan["eth1"] != "74:86:6F:5A:95:E5" ||
-		vfPlan["eth2"] != "74:86:6F:5A:95:E6" || vfPlan["eth3"] != "74:86:6F:5A:95:E7" {
+	vfRes := map[string]bool{"10:20:30:40:50:E3": true, "10:20:30:40:50:E4": true, "12:20:30:40:50:E3": true}
+	vfPlan := computeSequentialPortMACs("10:20:30:40:50:E3", []string{"eth0", "eth1", "eth2", "eth3"}, vfRes, nil)
+	if vfPlan["eth0"] != "10:20:30:40:50:E3" || vfPlan["eth1"] != "10:20:30:40:50:E5" ||
+		vfPlan["eth2"] != "10:20:30:40:50:E6" || vfPlan["eth3"] != "10:20:30:40:50:E7" {
 		t.Fatalf("VF sequential MAC plan mismatch: %+v", vfPlan)
 	}
 	// Manual user override on eth2 must be respected and skipped by eth3
-	vfOv := computeSequentialPortMACs("74:86:6F:5A:95:E3", []string{"eth0", "eth1", "eth2", "eth3"}, vfRes, map[string]string{"eth2": "74:86:6F:5A:95:E6"})
-	if vfOv["eth2"] != "74:86:6F:5A:95:E6" || vfOv["eth3"] != "74:86:6F:5A:95:E7" {
+	vfOv := computeSequentialPortMACs("10:20:30:40:50:E3", []string{"eth0", "eth1", "eth2", "eth3"}, vfRes, map[string]string{"eth2": "10:20:30:40:50:E6"})
+	if vfOv["eth2"] != "10:20:30:40:50:E6" || vfOv["eth3"] != "10:20:30:40:50:E7" {
 		t.Fatalf("VF override mismatch: %+v", vfOv)
 	}
 	// WE F670L setmac parse + CF (nbif0) & D0 (wlan5) reserved -> eth0=CE, eth1=D1, eth2=D2, eth3=D3
-	m1 := parseSetmacMAC1("MAC1[ID:   256] is set to b4 72 d4 00 10 ce\nMAC2[ID: 257] is set to b4 72 d4 00 10 cf\n")
-	if m1 != "B4:72:D4:00:10:CE" {
+	m1 := parseSetmacMAC1("MAC1[ID:   256] is set to 20 30 40 50 60 ce\nMAC2[ID: 257] is set to 20 30 40 50 60 cf\n")
+	if m1 != "20:30:40:50:60:CE" {
 		t.Fatalf("parseSetmacMAC1 failed: %q", m1)
 	}
-	weRes := map[string]bool{"B4:72:D4:00:10:CE": true, "B4:72:D4:00:10:CF": true, "B4:72:D4:00:10:D0": true}
+	weRes := map[string]bool{"20:30:40:50:60:CE": true, "20:30:40:50:60:CF": true, "20:30:40:50:60:D0": true}
 	wePlan := computeSequentialPortMACs(m1, []string{"eth0", "eth1", "eth2", "eth3"}, weRes, nil)
-	if wePlan["eth0"] != "B4:72:D4:00:10:CE" || wePlan["eth1"] != "B4:72:D4:00:10:D1" ||
-		wePlan["eth2"] != "B4:72:D4:00:10:D2" || wePlan["eth3"] != "B4:72:D4:00:10:D3" {
+	if wePlan["eth0"] != "20:30:40:50:60:CE" || wePlan["eth1"] != "20:30:40:50:60:D1" ||
+		wePlan["eth2"] != "20:30:40:50:60:D2" || wePlan["eth3"] != "20:30:40:50:60:D3" {
 		t.Fatalf("WE sequential MAC plan mismatch: %+v", wePlan)
 	}
 }

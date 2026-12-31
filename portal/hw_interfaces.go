@@ -884,6 +884,17 @@ func (p *Portal) applySavedVFProfilesOnBoot() {
 	if p.dryRun {
 		return
 	}
+	p.mu.Lock()
+	topoMode := strings.TrimSpace(p.cfg.TopologyMode)
+	p.mu.Unlock()
+	if topoMode == "single-direct" || topoMode == "single-ap" {
+		log.Printf("Boot Auto-Apply (VF): skipped on non-dual topology (%s)", topoMode)
+		return
+	}
+	if _, err := os.Stat("/userconfig/watchdog.sh"); err == nil {
+		log.Printf("Boot Auto-Apply (VF): skipped on WE Vault host (/userconfig/watchdog.sh detected)")
+		return
+	}
 	time.Sleep(5 * time.Second)
 	var profiles map[string]IfaceOverride
 	for attempt := 0; attempt < 12; attempt++ {
